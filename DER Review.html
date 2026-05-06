@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>DER · Review Workspace</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@300;400;500;600;700&family=Lora:ital,wght@0,400;0,500;0,600;1,400;1,500&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  html, body { margin: 0; padding: 0; min-height: 100vh; }
+  body { font-family: 'Lora', Georgia, serif; background: oklch(0.97 0.005 80); }
+  * { box-sizing: border-box; }
+  input, button, textarea { font-family: inherit; }
+
+  /* PDF.js text layer — transparent text overlaid on canvas for real selection */
+  .pdf-text-layer { opacity: 1; }
+  .pdf-text-layer span, .pdf-text-layer br {
+    color: transparent; position: absolute; white-space: pre;
+    cursor: text; transform-origin: 0% 0%;
+  }
+  .pdf-text-layer ::selection { background: rgba(255, 213, 79, 0.45); }
+  .pdf-text-layer ::-moz-selection { background: rgba(255, 213, 79, 0.45); }
+
+  /* DOCX (mammoth-rendered HTML) typography */
+  .docx-content { color: #1f2330; }
+  .docx-content h1 { font-family: 'Lora', Georgia, serif; font-size: 24px; font-weight: 600; margin: 1.4em 0 0.5em; letter-spacing: -0.01em; }
+  .docx-content h2 { font-family: 'Lora', Georgia, serif; font-size: 19px; font-weight: 600; margin: 1.3em 0 0.45em; letter-spacing: -0.005em; }
+  .docx-content h3 { font-family: 'Lora', Georgia, serif; font-size: 16px; font-weight: 600; margin: 1.1em 0 0.4em; }
+  .docx-content h4, .docx-content h5, .docx-content h6 { font-family: 'Lora', Georgia, serif; font-size: 14px; font-weight: 600; margin: 1em 0 0.35em; }
+  .docx-content p { margin: 0.5em 0; }
+  .docx-content ul, .docx-content ol { margin: 0.6em 0 0.6em 1.6em; padding: 0; }
+  .docx-content li { margin: 0.25em 0; }
+  .docx-content table { border-collapse: collapse; margin: 1em 0; width: 100%; font-size: 12.5px; }
+  .docx-content th, .docx-content td { border: 1px solid #d8d8de; padding: 7px 10px; vertical-align: top; text-align: left; }
+  .docx-content th { background: #f4f4f7; font-weight: 600; }
+  .docx-content tr:nth-child(even) td { background: #fafafc; }
+  .docx-content img { max-width: 100%; height: auto; display: block; margin: 0.8em auto; }
+  .docx-content strong { font-weight: 600; }
+  .docx-content em { font-style: italic; }
+  .docx-content blockquote { border-left: 3px solid #d8d8de; padding-left: 14px; margin: 0.8em 0; color: #555; font-style: italic; }
+  .docx-content a { color: oklch(0.55 0.16 255); text-decoration: underline; }
+  .docx-content code { font-family: 'JetBrains Mono', monospace; font-size: 12px; background: #f4f4f7; padding: 1px 5px; border-radius: 3px; }
+  .docx-content hr { border: 0; border-top: 1px solid #e0e0e6; margin: 1.5em 0; }
+</style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" integrity="sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
+  <script>
+    if (window.pdfjsLib) {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://unpkg.com/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
+    }
+  </script>
+
+  <script type="text/babel" src="tweaks-panel.jsx"></script>
+  <script type="text/babel" src="review/review-data.jsx"></script>
+  <script type="text/babel" src="review/review-atoms.jsx"></script>
+  <script type="text/babel" src="review/pdf-canvas.jsx"></script>
+  <script type="text/babel" src="review/citation-drawer.jsx"></script>
+  <script type="text/babel" src="review/concept-3-marginalia.jsx"></script>
+  <script type="text/babel" src="review/export-preview.jsx"></script>
+  <script type="text/babel">
+    const { useTweaks, TweaksPanel, TweakSection, TweakRadio } = window;
+
+    const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
+      "theme": "light",
+      "showExport": false
+    }/*EDITMODE-END*/;
+
+    function App() {
+      const [t, setTweak] = useTweaks(TWEAK_DEFAULTS);
+      const T = window.reviewTokens(t.theme);
+
+      // Full-viewport scaling so the 1440×900 canvas fits any window
+      const [scale, setScale] = React.useState(1);
+      React.useEffect(() => {
+        const fit = () => {
+          const s = Math.min(window.innerWidth / 1440, window.innerHeight / 900);
+          setScale(s);
+        };
+        fit();
+        window.addEventListener('resize', fit);
+        return () => window.removeEventListener('resize', fit);
+      }, []);
+
+      return (
+        <React.Fragment>
+          <div style={{ minHeight: '100vh', background: T.bg, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
+            <div style={{ width: 1440, height: 900, transform: `scale(${scale})`, transformOrigin: 'center center', flexShrink: 0 }}>
+              <ConceptMarginalia theme={t.theme} />
+            </div>
+          </div>
+
+          <ExportPreview T={T} open={t.showExport} onClose={() => setTweak('showExport', false)} />
+
+          <TweaksPanel title="Tweaks">
+            <TweakSection label="Appearance">
+              <TweakRadio label="Theme" value={t.theme} onChange={v => setTweak('theme', v)} options={['light', 'dark']} />
+            </TweakSection>
+            <TweakSection label="Export preview">
+              <TweakRadio label="Modal" value={t.showExport ? 'open' : 'closed'} onChange={v => setTweak('showExport', v === 'open')} options={['closed', 'open']} />
+            </TweakSection>
+          </TweaksPanel>
+        </React.Fragment>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+</body>
+</html>
