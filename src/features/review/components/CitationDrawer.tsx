@@ -130,56 +130,23 @@ export function CitationDrawer({
 
   return (
     <Fragment>
-      {open && (
-        <div
-          onClick={onClose}
-          style={{
-            position: 'absolute',
-            inset: 0,
-            background: 'transparent',
-            zIndex: 50,
-          }}
-        />
-      )}
-
-      <div
+      <aside
         onMouseEnter={() => setHoverPeek(true)}
         onMouseLeave={() => setHoverPeek(false)}
         style={{
-          position: 'absolute',
-          top: 70,
-          bottom: 38,
-          right: rightOffset,
-          width: drawerWidth,
-          zIndex: 55,
-          transition: 'right 200ms cubic-bezier(.2,.8,.2,1)',
+          width: '100%',
+          height: '100%',
+          background: T.surface,
+          borderLeft: `1px solid ${T.rule}`,
+          boxShadow: T.dark
+            ? '-12px 0 24px rgba(0,0,0,.25)'
+            : '-12px 0 24px rgba(20,30,60,.06)',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+          position: 'relative',
         }}
       >
-        <aside
-          style={{
-            position: 'absolute',
-            top: 0,
-            bottom: 0,
-            right: 0,
-            width: drawerWidth,
-            background: T.surface,
-            border: `1px solid ${T.rule}`,
-            borderLeft: `2px solid ${T.rule}`,
-            borderRight: 'none',
-            borderRadius: '14px 0 0 14px',
-            boxShadow: expanded
-              ? T.dark
-                ? '0 4px 16px rgba(0,0,0,.4), -20px 0 60px rgba(0,0,0,.5)'
-                : '0 4px 16px rgba(20,30,60,.06), -20px 0 60px rgba(20,30,60,.12)'
-              : T.dark
-                ? '0 4px 16px rgba(0,0,0,.4)'
-                : '0 4px 16px rgba(20,30,60,.06)',
-            transition: dragging ? 'none' : 'width 280ms cubic-bezier(.2,.8,.2,1)',
-            display: 'flex',
-            flexDirection: 'column',
-            overflow: 'hidden',
-          }}
-        >
           {!expanded && (
             <div
               style={{
@@ -584,8 +551,7 @@ export function CitationDrawer({
               </div>
             </Fragment>
           )}
-        </aside>
-      </div>
+      </aside>
     </Fragment>
   );
 }

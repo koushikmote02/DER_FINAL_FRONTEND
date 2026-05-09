@@ -123,7 +123,6 @@ export function Marginalia({
     setActiveFileId(hydratedActive);
   }, [hydratedFiles, hydratedActive]);
 
-  const [pan, setPan] = useState({ x: 280, y: 70 });
   const [zoom, setZoom] = useState(1);
   const [draftNote, setDraftNote] = useState<DraftNote | null>(null);
   const [trackerOpen, setTrackerOpen] = useState(false);
@@ -185,26 +184,6 @@ export function Marginalia({
     maxDrawer,
     Math.max(DRAWER_MIN, Math.round(workspaceWidth * DRAWER_RATIO)),
   );
-
-  // Panels touch each other (right-aligned column stack on the right edge),
-  // so drawer's right offset is just trackerWidth — no inter-panel gap.
-  const drawerRightOffset = trackerWidth;
-  const effectiveRightEdge = workspaceWidth - drawerRightOffset - drawerCss;
-  const pdfRight = pan.x + FRAME_WIDTH * zoom;
-  const overlap = pdfRight - effectiveRightEdge;
-  const maxShift = Math.max(0, pan.x - leftRailRight);
-  const slideX = -Math.min(maxShift, Math.max(0, overlap));
-
-  // Auto-center PDF in the canvas slot between the file rail and the
-  // reference drawer (and tracker, when open). Keeps PDF visible without
-  // ever overlapping a panel.
-  useEffect(() => {
-    const rightBoundary = workspaceWidth - trackerWidth - drawerCss;
-    const available = Math.max(0, rightBoundary - leftRailRight);
-    const centeredX = leftRailRight + Math.max(0, (available - FRAME_WIDTH * zoom) / 2);
-    setPan((prev) => ({ ...prev, x: Math.round(centeredX) }));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trackerOpen, workspaceWidth, FRAME_WIDTH, fileRailW, trackerWidth, drawerCss]);
 
   const pdfFrameRef = useRef<HTMLDivElement | null>(null);
 
@@ -455,44 +434,265 @@ export function Marginalia({
       }}
     >
       <div
-        data-canvas="1"
-        onClick={onCanvasClick}
+        data-main-row="1"
         style={{
           position: 'absolute',
-          inset: 0,
-          backgroundColor: T.bg,
-          backgroundImage: `radial-gradient(${T.dark ? 'oklch(0.30 0.005 250)' : 'oklch(0.85 0.005 250)'} 1px, transparent 1px)`,
-          backgroundSize: '24px 24px',
-          backgroundPosition: `${pan.x % 24}px ${pan.y % 24}px`,
-          cursor: 'crosshair',
+          top: 70,
+          bottom: 38,
+          left: 0,
+          right: 0,
+          display: 'flex',
+          flexDirection: 'row',
+          minWidth: 0,
         }}
       >
         <div
-          onMouseDown={(e) => {
-            e.stopPropagation();
-            const start = { px: pan.x, py: pan.y, mx: e.clientX, my: e.clientY };
-            const move = (ev: MouseEvent): void =>
-              setPan({
-                x: start.px + (ev.clientX - start.mx),
-                y: start.py + (ev.clientY - start.my),
-              });
-            const up = (): void => {
-              window.removeEventListener('mousemove', move);
-              window.removeEventListener('mouseup', up);
-            };
-            window.addEventListener('mousemove', move);
-            window.addEventListener('mouseup', up);
-          }}
+          onMouseEnter={() => setFileRailHover(true)}
+          onMouseLeave={() => setFileRailHover(false)}
           style={{
-            position: 'absolute',
-            left: pan.x,
-            top: pan.y,
-            transform: `translateX(${slideX}px) scale(${zoom})`,
-            transformOrigin: '0 0',
-            transition: 'transform 280ms cubic-bezier(.2,.8,.2,1)',
-            cursor: 'grab',
+            flex: `0 0 ${fileRailW}px`,
+            minWidth: 0,
+            position: 'relative',
+            transition: 'flex-basis 200ms cubic-bezier(.2,.8,.2,1)',
+            zIndex: 56,
           }}
         >
+          <aside
+            style={{
+              position: 'absolute',
+              inset: 0,
+              background: T.surface,
+              borderRight: `1px solid ${T.rule}`,
+              overflow: 'hidden',
+              boxShadow: fileRailExpanded
+                ? T.dark
+                  ? '20px 0 60px rgba(0,0,0,.5)'
+                  : '20px 0 60px rgba(20,30,60,.12)'
+                : 'none',
+              transition: 'box-shadow 200ms',
+              display: 'flex',
+              flexDirection: 'column',
+              padding: fileRailExpanded ? '10px 0' : 0,
+            }}
+          >
+            {!fileRailExpanded ? (
+              <div
+                style={{
+                  width: FILE_RAIL_CLOSED_W,
+                  height: '100%',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  paddingTop: 18,
+                  gap: 10,
+                  userSelect: 'none',
+                }}
+              >
+                <div
+                  style={{
+                    writingMode: 'vertical-rl',
+                    transform: 'rotate(180deg)',
+                    fontFamily: T.mono,
+                    fontSize: 9,
+                    letterSpacing: '.32em',
+                    color: T.muted,
+                    textTransform: 'uppercase',
+                    marginTop: 6,
+                  }}
+                >
+                  Files · {files.length}
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                    marginTop: 'auto',
+                    marginBottom: 18,
+                  }}
+                >
+                  {files.slice(0, 8).map((f) => (
+                    <div
+                      key={f.id}
+                      title={f.name}
+                      style={{
+                        width: 6,
+                        height: 6,
+                        borderRadius: '50%',
+                        background: f.id === activeFileId ? T.accent : T.rule,
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <>
+                <div
+                  style={{
+                    padding: '4px 16px 8px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                  }}
+                >
+                  <div
+                    style={{
+                      fontFamily: T.mono,
+                      fontSize: 9,
+                      letterSpacing: '.16em',
+                      color: T.muted,
+                      textTransform: 'uppercase',
+                    }}
+                  >
+                    Files · {files.length}
+                  </div>
+                  <button
+                    onClick={() => setFileRailPinned((p) => !p)}
+                    title={fileRailPinned ? 'Unpin rail' : 'Pin rail open'}
+                    aria-pressed={fileRailPinned}
+                    style={{
+                      border: 0,
+                      background: 'transparent',
+                      color: fileRailPinned ? T.accent : T.muted,
+                      cursor: 'pointer',
+                      fontFamily: T.mono,
+                      fontSize: 11,
+                      padding: 2,
+                    }}
+                  >
+                    {fileRailPinned ? '◉' : '○'}
+                  </button>
+                </div>
+                <div style={{ flex: 1, overflowY: 'auto' }}>
+                  {projectLoading && files.length === 0 && (
+                    <div
+                      style={{
+                        padding: '14px 16px',
+                        fontFamily: T.mono,
+                        fontSize: 10,
+                        letterSpacing: '.12em',
+                        color: T.faint,
+                        textTransform: 'uppercase',
+                      }}
+                    >
+                      Loading…
+                    </div>
+                  )}
+                  {!projectLoading && projectError && (
+                    <div
+                      style={{
+                        padding: '14px 16px',
+                        fontFamily: T.mono,
+                        fontSize: 10,
+                        letterSpacing: '.06em',
+                        color: 'oklch(0.55 0.18 25)',
+                      }}
+                    >
+                      {projectError.message}
+                    </div>
+                  )}
+                  {files.map((f) => {
+                    const active = f.id === activeFileId;
+                    const fileFlagged = citations.filter((c) => c.fileId === f.id).length;
+                    return (
+                      <div
+                        key={f.id}
+                        onClick={() => setActiveFileId(f.id)}
+                        style={{
+                          padding: '10px 14px',
+                          cursor: 'pointer',
+                          borderLeft: active ? `2px solid ${T.accent}` : '2px solid transparent',
+                          background: active
+                            ? T.dark
+                              ? 'oklch(0.20 0.005 250)'
+                              : 'oklch(0.97 0.005 80)'
+                            : 'transparent',
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          gap: 10,
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontFamily: T.mono,
+                            fontSize: 9,
+                            color: T.faint,
+                            marginTop: 3,
+                            letterSpacing: '.08em',
+                          }}
+                        >
+                          {f.kind === 'pdf'
+                            ? 'PDF'
+                            : f.kind === 'image'
+                              ? 'IMG'
+                              : f.kind === 'docx'
+                                ? 'DOC'
+                                : 'FILE'}
+                        </span>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div
+                            style={{
+                              fontFamily: T.serif,
+                              fontSize: 13,
+                              lineHeight: 1.3,
+                              color: active ? T.ink : T.muted,
+                              letterSpacing: '-0.005em',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                            }}
+                          >
+                            {f.name}
+                          </div>
+                          {fileFlagged > 0 && (
+                            <div
+                              style={{
+                                marginTop: 4,
+                                fontFamily: T.mono,
+                                fontSize: 9,
+                                color: REVIEW_STATUS.rejected.color,
+                                letterSpacing: '.06em',
+                              }}
+                            >
+                              ● {fileFlagged} flagged
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </aside>
+        </div>
+
+        <div
+          data-canvas="1"
+          onClick={onCanvasClick}
+          style={{
+            flex: '1 1 0',
+            minWidth: 0,
+            position: 'relative',
+            overflow: 'auto',
+            backgroundColor: T.bg,
+            backgroundImage: `radial-gradient(${T.dark ? 'oklch(0.30 0.005 250)' : 'oklch(0.85 0.005 250)'} 1px, transparent 1px)`,
+            backgroundSize: '24px 24px',
+            backgroundPosition: '0 0',
+            cursor: 'crosshair',
+            display: 'flex',
+            alignItems: 'flex-start',
+            justifyContent: 'center',
+            padding: '24px 16px',
+          }}
+        >
+          <div
+            style={{
+              transform: `scale(${zoom})`,
+              transformOrigin: 'top center',
+              transition: 'transform 280ms cubic-bezier(.2,.8,.2,1)',
+              flexShrink: 0,
+            }}
+          >
           <div
             ref={pdfFrameRef}
             style={{
@@ -887,7 +1087,56 @@ export function Marginalia({
               )}
             </div>
           </div>
+          </div>
         </div>
+
+        <div
+          style={{
+            flex: `0 0 ${drawerCss}px`,
+            minWidth: 0,
+            position: 'relative',
+          }}
+        >
+          <CitationDrawer
+            open={drawerOpen}
+            T={T}
+            sourceText={drawerSource?.text}
+            regulations={extraRegs}
+            onClose={() => {
+              setDrawerOpen(false);
+              setRequestedReg(null);
+              clearAnnotationFlow();
+            }}
+            onAttach={handleAttach}
+            onAddRegulation={async (file) => {
+              const reg = await uploadRegulation(file);
+              setExtraRegs((prev) => [...prev, reg]);
+              return reg;
+            }}
+            onWidthChange={setDrawerWidth}
+            requestedReg={requestedReg}
+            forceWidth={drawerCss}
+            alwaysExpanded
+          />
+        </div>
+
+        {trackerOpen && (
+          <div
+            style={{
+              flex: `0 0 ${trackerWidth}px`,
+              minWidth: 0,
+              position: 'relative',
+            }}
+          >
+            <TrackerPanel
+              T={T}
+              open={trackerOpen}
+              onClose={() => setTrackerOpen(false)}
+              onJump={onTrackerJump}
+              width={trackerWidth}
+            />
+          </div>
+        )}
       </div>
 
       <div
@@ -1056,231 +1305,6 @@ export function Marginalia({
       </div>
 
       <div
-        onMouseEnter={() => setFileRailHover(true)}
-        onMouseLeave={() => setFileRailHover(false)}
-        style={{
-          position: 'absolute',
-          left: 0,
-          top: 70,
-          bottom: 38,
-          width: fileRailW,
-          zIndex: 56,
-        }}
-      >
-        <aside
-          style={{
-            position: 'absolute',
-            inset: 0,
-            background: T.surface,
-            border: `1px solid ${T.rule}`,
-            borderRadius: '0 14px 14px 0',
-            borderLeft: 'none',
-            overflow: 'hidden',
-            boxShadow: fileRailExpanded
-              ? T.dark
-                ? '0 4px 16px rgba(0,0,0,.4), 20px 0 60px rgba(0,0,0,.5)'
-                : '0 4px 16px rgba(20,30,60,.06), 20px 0 60px rgba(20,30,60,.12)'
-              : T.dark
-                ? '0 4px 16px rgba(0,0,0,.4)'
-                : '0 4px 16px rgba(20,30,60,.06)',
-            transition: 'width 200ms cubic-bezier(.2,.8,.2,1), box-shadow 200ms',
-            display: 'flex',
-            flexDirection: 'column',
-            padding: fileRailExpanded ? '10px 0' : 0,
-          }}
-        >
-          {!fileRailExpanded ? (
-            <div
-              style={{
-                width: FILE_RAIL_CLOSED_W,
-                height: '100%',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                paddingTop: 18,
-                gap: 10,
-                userSelect: 'none',
-              }}
-            >
-              <div
-                style={{
-                  writingMode: 'vertical-rl',
-                  transform: 'rotate(180deg)',
-                  fontFamily: T.mono,
-                  fontSize: 9,
-                  letterSpacing: '.32em',
-                  color: T.muted,
-                  textTransform: 'uppercase',
-                  marginTop: 6,
-                }}
-              >
-                Files · {files.length}
-              </div>
-              <div
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                  marginTop: 'auto',
-                  marginBottom: 18,
-                }}
-              >
-                {files.slice(0, 8).map((f) => (
-                  <div
-                    key={f.id}
-                    title={f.name}
-                    style={{
-                      width: 6,
-                      height: 6,
-                      borderRadius: '50%',
-                      background: f.id === activeFileId ? T.accent : T.rule,
-                    }}
-                  />
-                ))}
-              </div>
-            </div>
-          ) : (
-            <>
-              <div
-                style={{
-                  padding: '4px 16px 8px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                }}
-              >
-                <div
-                  style={{
-                    fontFamily: T.mono,
-                    fontSize: 9,
-                    letterSpacing: '.16em',
-                    color: T.muted,
-                    textTransform: 'uppercase',
-                  }}
-                >
-                  Files · {files.length}
-                </div>
-                <button
-                  onClick={() => setFileRailPinned((p) => !p)}
-                  title={fileRailPinned ? 'Unpin rail' : 'Pin rail open'}
-                  aria-pressed={fileRailPinned}
-                  style={{
-                    border: 0,
-                    background: 'transparent',
-                    color: fileRailPinned ? T.accent : T.muted,
-                    cursor: 'pointer',
-                    fontFamily: T.mono,
-                    fontSize: 11,
-                    padding: 2,
-                  }}
-                >
-                  {fileRailPinned ? '◉' : '○'}
-                </button>
-              </div>
-              <div style={{ flex: 1, overflowY: 'auto' }}>
-                {projectLoading && files.length === 0 && (
-                  <div
-                    style={{
-                      padding: '14px 16px',
-                      fontFamily: T.mono,
-                      fontSize: 10,
-                      letterSpacing: '.12em',
-                      color: T.faint,
-                      textTransform: 'uppercase',
-                    }}
-                  >
-                    Loading…
-                  </div>
-                )}
-                {!projectLoading && projectError && (
-                  <div
-                    style={{
-                      padding: '14px 16px',
-                      fontFamily: T.mono,
-                      fontSize: 10,
-                      letterSpacing: '.06em',
-                      color: 'oklch(0.55 0.18 25)',
-                    }}
-                  >
-                    {projectError.message}
-                  </div>
-                )}
-                {files.map((f) => {
-                  const active = f.id === activeFileId;
-                  const fileFlagged = citations.filter((c) => c.fileId === f.id).length;
-                  return (
-                    <div
-                      key={f.id}
-                      onClick={() => setActiveFileId(f.id)}
-                      style={{
-                        padding: '10px 14px',
-                        cursor: 'pointer',
-                        borderLeft: active ? `2px solid ${T.accent}` : '2px solid transparent',
-                        background: active
-                          ? T.dark
-                            ? 'oklch(0.20 0.005 250)'
-                            : 'oklch(0.97 0.005 80)'
-                          : 'transparent',
-                        display: 'flex',
-                        alignItems: 'flex-start',
-                        gap: 10,
-                      }}
-                    >
-                      <span
-                        style={{
-                          fontFamily: T.mono,
-                          fontSize: 9,
-                          color: T.faint,
-                          marginTop: 3,
-                          letterSpacing: '.08em',
-                        }}
-                      >
-                        {f.kind === 'pdf'
-                          ? 'PDF'
-                          : f.kind === 'image'
-                            ? 'IMG'
-                            : f.kind === 'docx'
-                              ? 'DOC'
-                              : 'FILE'}
-                      </span>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div
-                          style={{
-                            fontFamily: T.serif,
-                            fontSize: 13,
-                            lineHeight: 1.3,
-                            color: active ? T.ink : T.muted,
-                            letterSpacing: '-0.005em',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                          }}
-                        >
-                          {f.name}
-                        </div>
-                        {fileFlagged > 0 && (
-                          <div
-                            style={{
-                              marginTop: 4,
-                              fontFamily: T.mono,
-                              fontSize: 9,
-                              color: REVIEW_STATUS.rejected.color,
-                              letterSpacing: '.06em',
-                            }}
-                          >
-                            ● {fileFlagged} flagged
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </>
-          )}
-        </aside>
-      </div>
-
-      <div
         style={{
           position: 'absolute',
           bottom: 12,
@@ -1417,36 +1441,6 @@ export function Marginalia({
           );
         })()}
 
-      <CitationDrawer
-        open={drawerOpen}
-        T={T}
-        sourceText={drawerSource?.text}
-        regulations={extraRegs}
-        onClose={() => {
-          setDrawerOpen(false);
-          setRequestedReg(null);
-          clearAnnotationFlow();
-        }}
-        onAttach={handleAttach}
-        onAddRegulation={async (file) => {
-          const reg = await uploadRegulation(file);
-          setExtraRegs((prev) => [...prev, reg]);
-          return reg;
-        }}
-        onWidthChange={setDrawerWidth}
-        requestedReg={requestedReg}
-        rightOffset={drawerRightOffset}
-        forceWidth={drawerCss}
-        alwaysExpanded
-      />
-
-      <TrackerPanel
-        T={T}
-        open={trackerOpen}
-        onClose={() => setTrackerOpen(false)}
-        onJump={onTrackerJump}
-        width={trackerWidth}
-      />
     </div>
   );
 }

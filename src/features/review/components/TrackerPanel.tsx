@@ -36,19 +36,13 @@ export function TrackerPanel({ T, open, onClose, onJump, width = 380 }: Props): 
   return (
     <aside
       style={{
-        position: 'absolute',
-        top: 70,
-        bottom: 38,
-        right: 0,
-        width,
+        width: '100%',
+        height: '100%',
         background: T.surface,
-        border: `1px solid ${T.rule}`,
-        borderRight: 'none',
-        borderRadius: '14px 0 0 14px',
+        borderLeft: `1px solid ${T.rule}`,
         boxShadow: T.dark
-          ? '0 4px 16px rgba(0,0,0,.4), -20px 0 60px rgba(0,0,0,.5)'
-          : '0 4px 16px rgba(20,30,60,.06), -20px 0 60px rgba(20,30,60,.12)',
-        zIndex: 70,
+          ? '-12px 0 24px rgba(0,0,0,.25)'
+          : '-12px 0 24px rgba(20,30,60,.06)',
         display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
