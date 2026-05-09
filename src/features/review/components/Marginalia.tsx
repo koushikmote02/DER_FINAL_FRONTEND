@@ -138,8 +138,10 @@ export function Marginalia({
     null,
   );
   const [openPinId, setOpenPinId] = useState<string | null>(null);
-  // drawerWidth is computed below from workspaceWidth × DRAWER_RATIO; no state.
-  const setDrawerWidth = (_w: number): void => undefined;
+  // Drawer width: starts as a percentage of the workspace, but the user can
+  // drag the resize handle to override it. `null` means "follow the ratio".
+  const [drawerOverride, setDrawerOverride] = useState<number | null>(null);
+  const setDrawerWidth = (w: number): void => setDrawerOverride(w);
   const [extraRegs, setExtraRegs] = useState<UserRegulation[]>([]);
 
   // Hydrate user's regulation library on mount.
@@ -180,10 +182,9 @@ export function Marginalia({
     DRAWER_MIN,
     workspaceWidth - leftRailRight - reservedForPdf - trackerWidth,
   );
-  const drawerCss = Math.min(
-    maxDrawer,
-    Math.max(DRAWER_MIN, Math.round(workspaceWidth * DRAWER_RATIO)),
-  );
+  const drawerFromRatio = Math.round(workspaceWidth * DRAWER_RATIO);
+  const drawerRequested = drawerOverride ?? drawerFromRatio;
+  const drawerCss = Math.min(maxDrawer, Math.max(DRAWER_MIN, drawerRequested));
 
   const pdfFrameRef = useRef<HTMLDivElement | null>(null);
 
@@ -443,6 +444,8 @@ export function Marginalia({
           right: 0,
           display: 'flex',
           flexDirection: 'row',
+          gap: 1,
+          background: T.rule,
           minWidth: 0,
         }}
       >
@@ -462,7 +465,6 @@ export function Marginalia({
               position: 'absolute',
               inset: 0,
               background: T.surface,
-              borderRight: `1px solid ${T.rule}`,
               overflow: 'hidden',
               boxShadow: fileRailExpanded
                 ? T.dark

@@ -39,10 +39,6 @@ export function TrackerPanel({ T, open, onClose, onJump, width = 380 }: Props): 
         width: '100%',
         height: '100%',
         background: T.surface,
-        borderLeft: `1px solid ${T.rule}`,
-        boxShadow: T.dark
-          ? '-12px 0 24px rgba(0,0,0,.25)'
-          : '-12px 0 24px rgba(20,30,60,.06)',
         display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',

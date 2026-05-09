@@ -85,15 +85,25 @@ export function CitationDrawer({
     if (!open) setRefSelection(null);
   }, [open]);
 
+  // Sync internal width with parent-controlled forceWidth so the inner PDF
+  // re-renders at the new column width when the parent resizes.
   useEffect(() => {
-    if (onWidthChange) onWidthChange(expanded ? width : 32);
-  }, [expanded, width, onWidthChange]);
+    if (forceWidth !== undefined && forceWidth !== width) {
+      setWidth(forceWidth);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [forceWidth]);
+
+  const asideRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!dragging) return;
     const onMove = (e: MouseEvent): void => {
-      const w = Math.max(280, Math.min(maxWidth, window.innerWidth - e.clientX));
+      const rect = asideRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const w = Math.max(280, Math.min(maxWidth, rect.right - e.clientX));
       setWidth(w);
+      onWidthChange?.(w);
     };
     const onUp = (): void => setDragging(false);
     window.addEventListener('mousemove', onMove);
@@ -102,7 +112,7 @@ export function CitationDrawer({
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
-  }, [dragging]);
+  }, [dragging, maxWidth, onWidthChange]);
 
   const active = regulations.find((r) => r.id === activeId) ?? null;
 
@@ -131,16 +141,13 @@ export function CitationDrawer({
   return (
     <Fragment>
       <aside
+        ref={asideRef}
         onMouseEnter={() => setHoverPeek(true)}
         onMouseLeave={() => setHoverPeek(false)}
         style={{
           width: '100%',
           height: '100%',
           background: T.surface,
-          borderLeft: `1px solid ${T.rule}`,
-          boxShadow: T.dark
-            ? '-12px 0 24px rgba(0,0,0,.25)'
-            : '-12px 0 24px rgba(20,30,60,.06)',
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
