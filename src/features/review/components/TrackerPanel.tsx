@@ -43,7 +43,8 @@ export function TrackerPanel({ T, open, onClose, onJump, width = 380 }: Props): 
         width,
         background: T.surface,
         border: `1px solid ${T.rule}`,
-        borderRadius: 14,
+        borderRight: 'none',
+        borderRadius: '14px 0 0 14px',
         boxShadow: T.dark
           ? '0 4px 16px rgba(0,0,0,.4), -20px 0 60px rgba(0,0,0,.5)'
           : '0 4px 16px rgba(20,30,60,.06), -20px 0 60px rgba(20,30,60,.12)',

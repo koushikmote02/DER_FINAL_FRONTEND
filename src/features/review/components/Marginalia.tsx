@@ -62,16 +62,17 @@ const FILE_RAIL_CLOSED_W = 32;
 
 /**
  * Layout ratios (apply when workspace fills the viewport):
- *   - Tracker open : PDF 40% | Reference 40% | Tracker 20%
- *   - Tracker closed: PDF ~60% | Reference 40%
- * File rail (collapsed 32px) overlays the left edge of the PDF area.
+ *   - Tracker open : PDF ~52% | Reference 30% | Tracker 18%
+ *   - Tracker closed: PDF ~70% | Reference 30%
+ * File rail (collapsed 32px) sits flush at the left edge. Panels touch each
+ * other (no inter-panel gap) so the whole viewport width is used. Drawer
+ * width is clamped so PDF + reference + tracker can never overlap.
  */
-const TRACKER_RATIO = 0.20;
-const DRAWER_RATIO = 0.40;
-const PANEL_GAP = 8;
+const TRACKER_RATIO = 0.18;
+const DRAWER_RATIO = 0.30;
 /** Lower bounds so panels remain usable on small viewports. */
-const TRACKER_MIN = 320;
-const DRAWER_MIN = 360;
+const TRACKER_MIN = 300;
+const DRAWER_MIN = 340;
 
 function iconBtn(T: ThemeTokens): React.CSSProperties {
   return {
@@ -167,19 +168,30 @@ export function Marginalia({
   const showNotesColumn = !trackerOpen;
   const FRAME_WIDTH = showNotesColumn ? FRAME_WIDTH_FULL : FRAME_WIDTH_NARROW;
 
-  // Compute panel widths from the workspace width so they scale with viewport:
-  //   - Tracker open  : 40% drawer / 20% tracker (PDF gets remaining 40%)
-  //   - Tracker closed: 40% drawer (PDF gets remaining 60%)
+  // Compute panel widths from workspace width so they scale with viewport.
+  // Drawer is clamped so [fileRail][PDF][drawer][tracker] always fit without
+  // overlap, even on smaller viewports.
   const trackerWidth = trackerOpen
     ? Math.max(TRACKER_MIN, Math.round(workspaceWidth * TRACKER_RATIO))
     : 0;
-  const drawerCss = Math.max(DRAWER_MIN, Math.round(workspaceWidth * DRAWER_RATIO));
+  const leftRailRight = fileRailW;
+  // Reserve at least FRAME_WIDTH for the PDF column so panels never cover it.
+  const reservedForPdf = FRAME_WIDTH;
+  const maxDrawer = Math.max(
+    DRAWER_MIN,
+    workspaceWidth - leftRailRight - reservedForPdf - trackerWidth,
+  );
+  const drawerCss = Math.min(
+    maxDrawer,
+    Math.max(DRAWER_MIN, Math.round(workspaceWidth * DRAWER_RATIO)),
+  );
 
-  const drawerRightOffset = trackerOpen ? trackerWidth + PANEL_GAP : 0;
+  // Panels touch each other (right-aligned column stack on the right edge),
+  // so drawer's right offset is just trackerWidth — no inter-panel gap.
+  const drawerRightOffset = trackerWidth;
   const effectiveRightEdge = workspaceWidth - drawerRightOffset - drawerCss;
   const pdfRight = pan.x + FRAME_WIDTH * zoom;
-  const overlap = pdfRight + 16 - effectiveRightEdge;
-  const leftRailRight = fileRailW + 12;
+  const overlap = pdfRight - effectiveRightEdge;
   const maxShift = Math.max(0, pan.x - leftRailRight);
   const slideX = -Math.min(maxShift, Math.max(0, overlap));
 
@@ -187,13 +199,12 @@ export function Marginalia({
   // reference drawer (and tracker, when open). Keeps PDF visible without
   // ever overlapping a panel.
   useEffect(() => {
-    const trackW = trackerOpen ? trackerWidth + PANEL_GAP : 0;
-    const rightBoundary = workspaceWidth - trackW - PANEL_GAP - drawerCss;
+    const rightBoundary = workspaceWidth - trackerWidth - drawerCss;
     const available = Math.max(0, rightBoundary - leftRailRight);
     const centeredX = leftRailRight + Math.max(0, (available - FRAME_WIDTH * zoom) / 2);
     setPan((prev) => ({ ...prev, x: Math.round(centeredX) }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trackerOpen, workspaceWidth, FRAME_WIDTH]);
+  }, [trackerOpen, workspaceWidth, FRAME_WIDTH, fileRailW, trackerWidth, drawerCss]);
 
   const pdfFrameRef = useRef<HTMLDivElement | null>(null);
 
@@ -1062,7 +1073,8 @@ export function Marginalia({
             inset: 0,
             background: T.surface,
             border: `1px solid ${T.rule}`,
-            borderRadius: 14,
+            borderRadius: '0 14px 14px 0',
+            borderLeft: 'none',
             overflow: 'hidden',
             boxShadow: fileRailExpanded
               ? T.dark

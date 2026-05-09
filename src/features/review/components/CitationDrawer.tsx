@@ -165,7 +165,8 @@ export function CitationDrawer({
             background: T.surface,
             border: `1px solid ${T.rule}`,
             borderLeft: `2px solid ${T.rule}`,
-            borderRadius: 14,
+            borderRight: 'none',
+            borderRadius: '14px 0 0 14px',
             boxShadow: expanded
               ? T.dark
                 ? '0 4px 16px rgba(0,0,0,.4), -20px 0 60px rgba(0,0,0,.5)'
