@@ -1,2 +1,23 @@
 .DS_Store
 *.log
+
+.env
+.env.*.local
+.env.local
+
+node_modules
+dist
+dist-ssr
+*.local
+
+.vite
+coverage
+.tsbuildinfo
+*.tsbuildinfo
+
+.idea
+.vscode/*
+!.vscode/extensions.json
+
+# Claude Code agent worktrees (auto-created, never committed)
+.claude/worktrees/

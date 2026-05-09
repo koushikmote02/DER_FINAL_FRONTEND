@@ -1,0 +1,161 @@
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100vh;
+}
+
+body {
+  font-family: 'Lora', Georgia, serif;
+  background: oklch(0.97 0.005 80);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+input,
+button,
+textarea {
+  font-family: inherit;
+}
+
+.pdf-text-layer {
+  opacity: 1;
+}
+.pdf-text-layer span,
+.pdf-text-layer br {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+.pdf-text-layer ::selection {
+  background: rgba(255, 213, 79, 0.45);
+}
+.pdf-text-layer ::-moz-selection {
+  background: rgba(255, 213, 79, 0.45);
+}
+
+.docx-content {
+  color: #1f2330;
+}
+.docx-content h1 {
+  font-family: 'Lora', Georgia, serif;
+  font-size: 24px;
+  font-weight: 600;
+  margin: 1.4em 0 0.5em;
+  letter-spacing: -0.01em;
+}
+.docx-content h2 {
+  font-family: 'Lora', Georgia, serif;
+  font-size: 19px;
+  font-weight: 600;
+  margin: 1.3em 0 0.45em;
+  letter-spacing: -0.005em;
+}
+.docx-content h3 {
+  font-family: 'Lora', Georgia, serif;
+  font-size: 16px;
+  font-weight: 600;
+  margin: 1.1em 0 0.4em;
+}
+.docx-content h4,
+.docx-content h5,
+.docx-content h6 {
+  font-family: 'Lora', Georgia, serif;
+  font-size: 14px;
+  font-weight: 600;
+  margin: 1em 0 0.35em;
+}
+.docx-content p {
+  margin: 0.5em 0;
+}
+.docx-content ul,
+.docx-content ol {
+  margin: 0.6em 0 0.6em 1.6em;
+  padding: 0;
+}
+.docx-content li {
+  margin: 0.25em 0;
+}
+.docx-content table {
+  border-collapse: collapse;
+  margin: 1em 0;
+  width: 100%;
+  font-size: 12.5px;
+}
+.docx-content th,
+.docx-content td {
+  border: 1px solid #d8d8de;
+  padding: 7px 10px;
+  vertical-align: top;
+  text-align: left;
+}
+.docx-content th {
+  background: #f4f4f7;
+  font-weight: 600;
+}
+.docx-content tr:nth-child(even) td {
+  background: #fafafc;
+}
+.docx-content img {
+  max-width: 100%;
+  height: auto;
+  display: block;
+  margin: 0.8em auto;
+}
+.docx-content strong {
+  font-weight: 600;
+}
+.docx-content em {
+  font-style: italic;
+}
+.docx-content blockquote {
+  border-left: 3px solid #d8d8de;
+  padding-left: 14px;
+  margin: 0.8em 0;
+  color: #555;
+  font-style: italic;
+}
+.docx-content a {
+  color: oklch(0.55 0.16 255);
+  text-decoration: underline;
+}
+.docx-content code {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  background: #f4f4f7;
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+.docx-content hr {
+  border: 0;
+  border-top: 1px solid #e0e0e6;
+  margin: 1.5em 0;
+}
+
+@keyframes derFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes derRise {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes derSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}

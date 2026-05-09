@@ -1,0 +1,1440 @@
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+
+import {
+  reviewTokens,
+  type Theme,
+  type ThemeTokens,
+  type SelectionInfo,
+  unionSelectionRect,
+} from '@shared/index';
+
+import { listRegulations, uploadRegulation } from '../api';
+import { DECISION_BAND, REVIEW_STATUS } from '../constants';
+import { useActiveProject } from '../hooks/useActiveProject';
+import { useReviewLog } from '../state/ReviewLog';
+import type {
+  AttachedRef,
+  Decision,
+  DraftNote,
+  PendingSelection,
+  ReviewEntry,
+  ReviewFile,
+  UserRegulation,
+} from '../types';
+
+import { CitationDrawer } from './CitationDrawer';
+import { DocxViewer } from './DocxViewer';
+import { ImageViewer } from './ImageViewer';
+import { PdfCanvas } from './PdfCanvas';
+import { TrackerPanel } from './TrackerPanel';
+
+interface Props {
+  projectId: string | undefined;
+  theme?: Theme;
+  onExport?: () => void;
+  /** Workspace dimensions in CSS px. Defaults to the design minimum so the
+   *  component stays usable in storybook / tests. ReviewPage passes the live
+   *  viewport size so rails sit flush to the screen edges. */
+  workspaceWidth?: number;
+  workspaceHeight?: number;
+}
+
+interface RequestedReg {
+  id?: string;
+  scrollText?: string;
+  nonce: number;
+}
+
+interface ScrollTarget {
+  sourceY: number;
+  nonce: number;
+}
+
+const PDF_WIDTH = 612;
+const NOTE_GUTTER = 12;
+const NOTE_WIDTH = 220;
+const FRAME_RIGHT_PAD = 12;
+const FRAME_WIDTH_FULL = PDF_WIDTH + NOTE_GUTTER + NOTE_WIDTH + FRAME_RIGHT_PAD;
+const FRAME_WIDTH_NARROW = PDF_WIDTH + FRAME_RIGHT_PAD;
+
+const FILE_RAIL_OPEN_W = 240;
+const FILE_RAIL_CLOSED_W = 32;
+
+/**
+ * Layout ratios (apply when workspace fills the viewport):
+ *   - Tracker open : PDF 40% | Reference 40% | Tracker 20%
+ *   - Tracker closed: PDF ~60% | Reference 40%
+ * File rail (collapsed 32px) overlays the left edge of the PDF area.
+ */
+const TRACKER_RATIO = 0.20;
+const DRAWER_RATIO = 0.40;
+const PANEL_GAP = 8;
+/** Lower bounds so panels remain usable on small viewports. */
+const TRACKER_MIN = 320;
+const DRAWER_MIN = 360;
+
+function iconBtn(T: ThemeTokens): React.CSSProperties {
+  return {
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    border: 0,
+    background: 'transparent',
+    color: T.muted,
+    cursor: 'pointer',
+    fontFamily: T.mono,
+    fontSize: 12,
+  };
+}
+
+/**
+ * Atelier Canvas — single-screen workspace.
+ *
+ * Citations (highlight + decision + refs) and notes (highlight + free text)
+ * both live in `useReviewLog`. Notes render in the PDF frame's right margin
+ * anchored at the highlight's sourceY, scrolling with the document. The file
+ * rail collapses to a 32px peek; TrackerPanel sits at the right edge and
+ * pushes CitationDrawer leftward when open.
+ */
+export function Marginalia({
+  projectId,
+  theme = 'light',
+  onExport,
+  workspaceWidth = 1440,
+  workspaceHeight = 900,
+}: Props): JSX.Element {
+  const T = reviewTokens(theme);
+  const {
+    files: hydratedFiles,
+    projectName,
+    activeFileId: hydratedActive,
+    loading: projectLoading,
+    error: projectError,
+  } = useActiveProject(projectId);
+
+  const log = useReviewLog();
+  const { citations, notes, counts } = log;
+
+  const [files, setFiles] = useState<ReadonlyArray<ReviewFile>>(hydratedFiles);
+  const [activeFileId, setActiveFileId] = useState<string>(hydratedActive);
+  useEffect(() => {
+    setFiles(hydratedFiles);
+    setActiveFileId(hydratedActive);
+  }, [hydratedFiles, hydratedActive]);
+
+  const [pan, setPan] = useState({ x: 280, y: 70 });
+  const [zoom, setZoom] = useState(1);
+  const [draftNote, setDraftNote] = useState<DraftNote | null>(null);
+  const [trackerOpen, setTrackerOpen] = useState(false);
+
+  const [fileRailHover, setFileRailHover] = useState(false);
+  const [fileRailPinned, setFileRailPinned] = useState(false);
+  const fileRailExpanded = fileRailHover || fileRailPinned;
+  const fileRailW = fileRailExpanded ? FILE_RAIL_OPEN_W : FILE_RAIL_CLOSED_W;
+
+  const [mainSelection, setMainSelection] = useState<SelectionInfo | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerSource, setDrawerSource] = useState<{ text: string; y: number; h: number } | null>(
+    null,
+  );
+  const [openPinId, setOpenPinId] = useState<string | null>(null);
+  // drawerWidth is computed below from workspaceWidth × DRAWER_RATIO; no state.
+  const setDrawerWidth = (_w: number): void => undefined;
+  const [extraRegs, setExtraRegs] = useState<UserRegulation[]>([]);
+
+  // Hydrate user's regulation library on mount.
+  useEffect(() => {
+    const ctrl = new AbortController();
+    listRegulations(ctrl.signal)
+      .then((regs) => {
+        if (!ctrl.signal.aborted) setExtraRegs(regs);
+      })
+      .catch(() => {
+        // ignore — drawer just shows empty library
+      });
+    return () => ctrl.abort();
+  }, []);
+  const [pending, setPending] = useState<PendingSelection | null>(null);
+  const [requestedReg, setRequestedReg] = useState<RequestedReg | null>(null);
+  const [scrollTarget, setScrollTarget] = useState<ScrollTarget | null>(null);
+
+  const file = files.find((f) => f.id === activeFileId);
+  const activeFileName = file?.name ?? 'Untitled';
+
+  // Frame width shrinks (drops the notes column) when the tracker is open so
+  // PDF + Reference + Tracker share the workspace without overlap. Notes are
+  // still visible in the TrackerPanel.
+  const showNotesColumn = !trackerOpen;
+  const FRAME_WIDTH = showNotesColumn ? FRAME_WIDTH_FULL : FRAME_WIDTH_NARROW;
+
+  // Compute panel widths from the workspace width so they scale with viewport:
+  //   - Tracker open  : 40% drawer / 20% tracker (PDF gets remaining 40%)
+  //   - Tracker closed: 40% drawer (PDF gets remaining 60%)
+  const trackerWidth = trackerOpen
+    ? Math.max(TRACKER_MIN, Math.round(workspaceWidth * TRACKER_RATIO))
+    : 0;
+  const drawerCss = Math.max(DRAWER_MIN, Math.round(workspaceWidth * DRAWER_RATIO));
+
+  const drawerRightOffset = trackerOpen ? trackerWidth + PANEL_GAP : 0;
+  const effectiveRightEdge = workspaceWidth - drawerRightOffset - drawerCss;
+  const pdfRight = pan.x + FRAME_WIDTH * zoom;
+  const overlap = pdfRight + 16 - effectiveRightEdge;
+  const leftRailRight = fileRailW + 12;
+  const maxShift = Math.max(0, pan.x - leftRailRight);
+  const slideX = -Math.min(maxShift, Math.max(0, overlap));
+
+  // Auto-center PDF in the canvas slot between the file rail and the
+  // reference drawer (and tracker, when open). Keeps PDF visible without
+  // ever overlapping a panel.
+  useEffect(() => {
+    const trackW = trackerOpen ? trackerWidth + PANEL_GAP : 0;
+    const rightBoundary = workspaceWidth - trackW - PANEL_GAP - drawerCss;
+    const available = Math.max(0, rightBoundary - leftRailRight);
+    const centeredX = leftRailRight + Math.max(0, (available - FRAME_WIDTH * zoom) / 2);
+    setPan((prev) => ({ ...prev, x: Math.round(centeredX) }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trackerOpen, workspaceWidth, FRAME_WIDTH]);
+
+  const pdfFrameRef = useRef<HTMLDivElement | null>(null);
+
+  // Scroll PDF frame to a target sourceY when tracker entry is selected.
+  // Polls because PdfCanvas renders pages asynchronously after file change.
+  useEffect(() => {
+    if (!scrollTarget) return;
+    let cancelled = false;
+    let attempts = 0;
+    const maxAttempts = 40;
+    const tick = (): void => {
+      if (cancelled) return;
+      const frame = pdfFrameRef.current;
+      const targetTop = Math.max(0, scrollTarget.sourceY - 80);
+      if (frame && frame.scrollHeight > targetTop + 80) {
+        frame.scrollTo({ top: targetTop, behavior: 'smooth' });
+        return;
+      }
+      if (attempts++ < maxAttempts) {
+        window.setTimeout(tick, 120);
+      }
+    };
+    tick();
+    return () => {
+      cancelled = true;
+    };
+  }, [scrollTarget]);
+
+  useEffect(() => {
+    setPending(null);
+    setMainSelection(null);
+    setOpenPinId(null);
+    setDrawerOpen(false);
+  }, [activeFileId]);
+
+  useEffect(() => {
+    if (!openPinId) return;
+    const onDown = (e: MouseEvent): void => {
+      const t = e.target as HTMLElement | null;
+      if (
+        t?.closest?.('[data-citation-popover="1"]') ||
+        t?.closest?.('[data-citation-pin="1"]')
+      ) {
+        return;
+      }
+      setOpenPinId(null);
+    };
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setOpenPinId(null);
+    };
+    document.addEventListener('mousedown', onDown, true);
+    document.addEventListener('keydown', onKey);
+    return (): void => {
+      document.removeEventListener('mousedown', onDown, true);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [openPinId]);
+
+  // Approve / Reject / Hold gate: a citation must exist for the current
+  // selection AND have at least one regulation ref attached. Cite + Note
+  // remain enabled with just a selection.
+  const pendingCitation = pending
+    ? log.findCitation(pending.fileId, pending.text)
+    : undefined;
+  const canApplyStatus = !!(pendingCitation && pendingCitation.refs.length > 0);
+
+  const handleMainSelection = useCallback(
+    (sel: SelectionInfo | null): void => {
+      if (!sel) {
+        if (!drawerOpen && !pending) setMainSelection(null);
+        else setMainSelection(null);
+        return;
+      }
+      setMainSelection(sel);
+    },
+    [drawerOpen, pending],
+  );
+
+  const pinSelection = (): PendingSelection | null => {
+    if (pending) return pending;
+    const frame = pdfFrameRef.current;
+    if (!frame) return null;
+    const frameRect = frame.getBoundingClientRect();
+    const S = frame.offsetWidth ? frameRect.width / frame.offsetWidth : 1;
+    const sel = window.getSelection();
+    let text: string | undefined;
+    let rectsArr: DOMRect[] | undefined;
+    let unionRect: DOMRect | undefined;
+    let page: number | null = null;
+    if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+      const range = sel.getRangeAt(0);
+      if (frame.contains(range.commonAncestorContainer)) {
+        text = sel.toString().trim();
+        rectsArr = Array.from(range.getClientRects()).filter(
+          (r) => r.width > 0 && r.height > 0,
+        ) as DOMRect[];
+        unionRect = unionSelectionRect(range);
+        let pageEl: Element | null =
+          range.startContainer.nodeType === 1
+            ? (range.startContainer as Element)
+            : range.startContainer.parentElement;
+        while (pageEl && !(pageEl as HTMLElement).dataset?.pdfPage) {
+          pageEl = pageEl.parentElement;
+        }
+        const pageStr = pageEl ? (pageEl as HTMLElement).dataset.pdfPage : null;
+        page = pageStr ? parseInt(pageStr, 10) : null;
+      }
+    }
+    if (!text && mainSelection) {
+      text = mainSelection.text;
+      rectsArr = mainSelection.rects;
+      unionRect = mainSelection.rect;
+      page = mainSelection.page;
+    }
+    if (!text || !unionRect) return null;
+    const lineRects = (rectsArr ?? []).map((r) => ({
+      x: (r.left - frameRect.left) / S + frame.scrollLeft,
+      y: (r.top - frameRect.top) / S + frame.scrollTop,
+      w: r.width / S,
+      h: r.height / S,
+    }));
+    const next: PendingSelection = {
+      fileId: activeFileId,
+      fileName: activeFileName,
+      page,
+      text,
+      sourceY: (unionRect.top - frameRect.top) / S + frame.scrollTop,
+      sourceH: (unionRect.height || 18) / S,
+      rects: lineRects,
+      rect: unionRect,
+    };
+    setPending(next);
+    return next;
+  };
+
+  const ensureCitationFor = async (p: PendingSelection): Promise<string> => {
+    const existing = log.findCitation(p.fileId, p.text);
+    if (existing) return existing.id;
+    const created = await log.addCitation({
+      fileId: p.fileId,
+      fileName: p.fileName,
+      page: p.page,
+      sourceText: p.text,
+      sourceY: p.sourceY,
+      sourceH: p.sourceH,
+      rects: p.rects,
+    });
+    return created.id;
+  };
+
+  const openCiteDrawer = (): void => {
+    const p = pinSelection();
+    if (!p) return;
+    setDrawerSource({ text: p.text, y: p.sourceY, h: p.sourceH });
+    setDrawerOpen(true);
+  };
+
+  const startNoteFromSelection = (): void => {
+    const p = pinSelection();
+    if (!p) return;
+    setDraftNote({
+      fileId: p.fileId,
+      fileName: p.fileName,
+      page: p.page,
+      sourceY: p.sourceY,
+      sourceH: p.sourceH,
+      text: '',
+    });
+    clearAnnotationFlow();
+  };
+
+  const clearAnnotationFlow = (): void => {
+    setPending(null);
+    setMainSelection(null);
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {
+      // ignore
+    }
+  };
+
+  const applyStatus = async (decision: Decision): Promise<void> => {
+    const p = pinSelection();
+    if (!p) return;
+    const id = await ensureCitationFor(p);
+    await log.setCitationDecision(id, decision);
+    clearAnnotationFlow();
+  };
+
+  const handleAttach = async (ref: AttachedRef): Promise<void> => {
+    const p =
+      pending ??
+      (drawerSource
+        ? ({
+            fileId: activeFileId,
+            fileName: activeFileName,
+            page: null,
+            text: drawerSource.text,
+            sourceY: drawerSource.y,
+            sourceH: drawerSource.h,
+            rects: [],
+            rect: new DOMRect(0, 0, 0, 0),
+          } as PendingSelection)
+        : null);
+    if (!p) return;
+    const id = await ensureCitationFor(p);
+    await log.attachRef(id, ref);
+  };
+
+  const jumpToRef = (ref: AttachedRef): void => {
+    setRequestedReg({ id: ref.fromId, scrollText: ref.text, nonce: Date.now() });
+    setDrawerOpen(true);
+    setOpenPinId(null);
+  };
+
+  const onTrackerJump = (entry: ReviewEntry): void => {
+    if (entry.fileId !== activeFileId) {
+      setActiveFileId(entry.fileId);
+    }
+    setScrollTarget({ sourceY: entry.sourceY, nonce: Date.now() });
+    if (entry.kind === 'citation') {
+      setOpenPinId(entry.id);
+    }
+  };
+
+  const onCanvasClick = (e: React.MouseEvent<HTMLDivElement>): void => {
+    const target = e.target as HTMLElement;
+    if (target.dataset?.canvas) {
+      setOpenPinId(null);
+    }
+  };
+
+  const fileNotes = notes.filter((n) => n.fileId === activeFileId);
+  const fileCitations = citations.filter((c) => c.fileId === activeFileId);
+  const draftIsForActive = draftNote?.fileId === activeFileId;
+
+  return (
+    <div
+      data-workspace="1"
+      style={{
+        width: workspaceWidth,
+        height: workspaceHeight,
+        background: T.bg,
+        color: T.ink,
+        fontFamily: T.serif,
+        position: 'relative',
+        overflow: 'hidden',
+      }}
+    >
+      <div
+        data-canvas="1"
+        onClick={onCanvasClick}
+        style={{
+          position: 'absolute',
+          inset: 0,
+          backgroundColor: T.bg,
+          backgroundImage: `radial-gradient(${T.dark ? 'oklch(0.30 0.005 250)' : 'oklch(0.85 0.005 250)'} 1px, transparent 1px)`,
+          backgroundSize: '24px 24px',
+          backgroundPosition: `${pan.x % 24}px ${pan.y % 24}px`,
+          cursor: 'crosshair',
+        }}
+      >
+        <div
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            const start = { px: pan.x, py: pan.y, mx: e.clientX, my: e.clientY };
+            const move = (ev: MouseEvent): void =>
+              setPan({
+                x: start.px + (ev.clientX - start.mx),
+                y: start.py + (ev.clientY - start.my),
+              });
+            const up = (): void => {
+              window.removeEventListener('mousemove', move);
+              window.removeEventListener('mouseup', up);
+            };
+            window.addEventListener('mousemove', move);
+            window.addEventListener('mouseup', up);
+          }}
+          style={{
+            position: 'absolute',
+            left: pan.x,
+            top: pan.y,
+            transform: `translateX(${slideX}px) scale(${zoom})`,
+            transformOrigin: '0 0',
+            transition: 'transform 280ms cubic-bezier(.2,.8,.2,1)',
+            cursor: 'grab',
+          }}
+        >
+          <div
+            ref={pdfFrameRef}
+            style={{
+              position: 'relative',
+              width: FRAME_WIDTH,
+              maxHeight: 792,
+              overflow: 'auto',
+              background: T.dark ? 'oklch(0.93 0.005 80)' : 'white',
+              boxShadow: T.dark
+                ? '0 20px 60px rgba(0,0,0,.6)'
+                : '0 20px 60px rgba(20,30,60,.18)',
+              border: `1px solid ${T.rule}`,
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
+          >
+            <div style={{ position: 'relative', width: FRAME_WIDTH }}>
+              {file?.kind === 'pdf' ? (
+                <PdfCanvas
+                  url={file.url}
+                  width={PDF_WIDTH}
+                  T={T}
+                  onSelectionChange={handleMainSelection}
+                />
+              ) : file?.kind === 'image' ? (
+                <ImageViewer url={file.url} name={file.name} />
+              ) : file?.kind === 'docx' ? (
+                <DocxViewer
+                  url={file.url}
+                  T={T}
+                  containerRef={pdfFrameRef}
+                  onSelectionChange={handleMainSelection}
+                />
+              ) : (
+                <div
+                  style={{
+                    padding: 60,
+                    textAlign: 'center',
+                    fontFamily: T.mono,
+                    fontSize: 11,
+                    color: T.muted,
+                    letterSpacing: '.12em',
+                    textTransform: 'uppercase',
+                  }}
+                >
+                  Preview unavailable for {(file?.name ?? '').split('.').pop()} · download to view
+                </div>
+              )}
+
+              {fileCitations.map((c, idx) => {
+                const isOpen = openPinId === c.id;
+                const palette = c.decision ? DECISION_BAND[c.decision] : DECISION_BAND.hold;
+                return (
+                  <Fragment key={c.id}>
+                    {c.rects && c.rects.length > 0 ? (
+                      c.rects.map((r, i) => (
+                        <div
+                          key={i}
+                          style={{
+                            position: 'absolute',
+                            left: r.x,
+                            top: r.y - 1,
+                            width: r.w,
+                            height: r.h + 2,
+                            background: palette.band,
+                            pointerEvents: 'none',
+                            zIndex: 1,
+                            borderRadius: 2,
+                          }}
+                        />
+                      ))
+                    ) : (
+                      <div
+                        style={{
+                          position: 'absolute',
+                          left: 0,
+                          right: 0,
+                          top: c.sourceY - 2,
+                          height: c.sourceH || 18,
+                          background: palette.band,
+                          pointerEvents: 'none',
+                          zIndex: 1,
+                        }}
+                      />
+                    )}
+                    <div
+                      style={{
+                        position: 'absolute',
+                        left: 6,
+                        top: c.sourceY - 4,
+                        zIndex: 5,
+                      }}
+                    >
+                      <button
+                        data-citation-pin="1"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setOpenPinId(isOpen ? null : c.id);
+                        }}
+                        style={{
+                          minWidth: 22,
+                          height: 22,
+                          padding: '0 6px',
+                          borderRadius: 11,
+                          border: `1px solid ${palette.stroke}`,
+                          background: isOpen ? palette.stroke : 'white',
+                          color: isOpen ? 'white' : palette.stroke,
+                          fontFamily: T.mono,
+                          fontSize: 10,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 3,
+                          boxShadow: '0 2px 6px rgba(0,0,0,.10)',
+                        }}
+                      >
+                        <span>{idx + 1}</span>
+                        {c.refs.length > 1 && (
+                          <span style={{ opacity: 0.7 }}>·{c.refs.length}</span>
+                        )}
+                      </button>
+                      {isOpen && (
+                        <div
+                          data-citation-popover="1"
+                          onClick={(e) => e.stopPropagation()}
+                          style={{
+                            position: 'absolute',
+                            left: 30,
+                            top: -4,
+                            width: 340,
+                            background: 'white',
+                            border: `1px solid ${T.rule}`,
+                            borderRadius: 8,
+                            padding: '12px 14px',
+                            boxShadow: '0 12px 32px rgba(20,30,60,.18)',
+                            zIndex: 10,
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              marginBottom: 8,
+                            }}
+                          >
+                            <div
+                              style={{
+                                fontFamily: T.mono,
+                                fontSize: 8,
+                                letterSpacing: '.2em',
+                                color: c.decision ? DECISION_BAND[c.decision].stroke : T.faint,
+                                textTransform: 'uppercase',
+                              }}
+                            >
+                              {c.decision
+                                ? `${DECISION_BAND[c.decision].label}${c.refs.length > 0 ? ` · ${c.refs.length} ref${c.refs.length === 1 ? '' : 's'}` : ''}`
+                                : c.refs.length === 0
+                                  ? 'Annotated'
+                                  : `Cited from · ${c.refs.length} ${c.refs.length === 1 ? 'source' : 'sources'}`}
+                            </div>
+                            <button
+                              onClick={() => {
+                                log.removeCitation(c.id);
+                                setOpenPinId(null);
+                              }}
+                              style={{
+                                border: `1px solid ${T.rule}`,
+                                background: 'transparent',
+                                color: T.muted,
+                                padding: '3px 8px',
+                                borderRadius: 999,
+                                fontFamily: T.mono,
+                                fontSize: 9,
+                                letterSpacing: '.1em',
+                                cursor: 'pointer',
+                                textTransform: 'uppercase',
+                              }}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                          {c.refs.map((r, i) => (
+                            <div
+                              key={i}
+                              style={{
+                                paddingTop: i === 0 ? 0 : 10,
+                                marginTop: i === 0 ? 0 : 10,
+                                borderTop: i === 0 ? 0 : `1px solid ${T.rule}`,
+                              }}
+                            >
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: 8,
+                                  marginBottom: 6,
+                                }}
+                              >
+                                <button
+                                  onClick={() => jumpToRef(r)}
+                                  title="Open in reference workspace"
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 4,
+                                    padding: '3px 9px',
+                                    borderRadius: 4,
+                                    border: 0,
+                                    background: T.dark
+                                      ? 'oklch(0.22 0.04 255)'
+                                      : 'oklch(0.95 0.04 255)',
+                                    fontFamily: T.mono,
+                                    fontSize: 10,
+                                    color: T.accent,
+                                    letterSpacing: '.04em',
+                                    whiteSpace: 'nowrap',
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    maxWidth: '70%',
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  {r.fromName.replace(/\.\w+$/, '')}
+                                  <span style={{ opacity: 0.5, fontSize: 9 }}>↗</span>
+                                </button>
+                                {r.page && (
+                                  <div
+                                    style={{
+                                      fontFamily: T.mono,
+                                      fontSize: 9,
+                                      letterSpacing: '.12em',
+                                      color: T.muted,
+                                      textTransform: 'uppercase',
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    Page {r.page}
+                                  </div>
+                                )}
+                              </div>
+                              <div
+                                style={{
+                                  fontFamily: T.serif,
+                                  fontSize: 12.5,
+                                  lineHeight: 1.5,
+                                  color: T.ink,
+                                  fontStyle: 'italic',
+                                }}
+                              >
+                                &quot;{r.text.length > 200 ? `${r.text.slice(0, 200)}…` : r.text}&quot;
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </Fragment>
+                );
+              })}
+
+              {showNotesColumn &&
+                fileNotes.map((n) => (
+                  <div
+                    key={n.id}
+                    onClick={(e) => e.stopPropagation()}
+                    style={{
+                      position: 'absolute',
+                      left: PDF_WIDTH + NOTE_GUTTER,
+                      top: n.sourceY,
+                      width: NOTE_WIDTH,
+                      padding: '10px 12px 12px',
+                      borderRadius: 4,
+                      background: T.dark ? 'oklch(0.22 0.04 75)' : 'oklch(0.97 0.07 90)',
+                      border: `1px solid ${T.dark ? 'oklch(0.40 0.05 75)' : 'oklch(0.85 0.07 90)'}`,
+                      fontFamily: T.serif,
+                      fontSize: 13,
+                      lineHeight: 1.45,
+                      color: T.dark ? 'oklch(0.94 0.04 80)' : 'oklch(0.30 0.04 75)',
+                      boxShadow: T.dark
+                        ? '0 8px 24px rgba(0,0,0,.4)'
+                        : '0 6px 18px rgba(120,90,20,.10)',
+                      zIndex: 4,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        fontFamily: T.mono,
+                        fontSize: 9,
+                        letterSpacing: '.16em',
+                        textTransform: 'uppercase',
+                        opacity: 0.7,
+                        marginBottom: 6,
+                        gap: 8,
+                      }}
+                    >
+                      <span>Note{n.page ? ` · p.${n.page}` : ''}</span>
+                      <button
+                        onClick={() => {
+                          void log.removeNote(n.id);
+                        }}
+                        aria-label="Delete note"
+                        title="Delete note"
+                        style={{
+                          border: '1px solid currentColor',
+                          background: 'transparent',
+                          color: 'inherit',
+                          cursor: 'pointer',
+                          fontSize: 11,
+                          width: 20,
+                          height: 20,
+                          padding: 0,
+                          borderRadius: '50%',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          opacity: 0.7,
+                          flexShrink: 0,
+                          lineHeight: 1,
+                        }}
+                        onMouseEnter={(e) => {
+                          e.currentTarget.style.opacity = '1';
+                          e.currentTarget.style.background = 'rgba(0,0,0,.06)';
+                        }}
+                        onMouseLeave={(e) => {
+                          e.currentTarget.style.opacity = '0.7';
+                          e.currentTarget.style.background = 'transparent';
+                        }}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                    {n.text}
+                  </div>
+                ))}
+
+              {showNotesColumn && draftIsForActive && draftNote && (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  style={{
+                    position: 'absolute',
+                    left: PDF_WIDTH + NOTE_GUTTER,
+                    top: draftNote.sourceY,
+                    width: NOTE_WIDTH,
+                    padding: '10px 12px',
+                    borderRadius: 4,
+                    background: T.dark ? 'oklch(0.22 0.04 75)' : 'oklch(0.97 0.07 90)',
+                    border: `1.5px dashed ${T.accent}`,
+                    fontFamily: T.serif,
+                    fontSize: 13,
+                    zIndex: 5,
+                  }}
+                >
+                  <textarea
+                    autoFocus
+                    placeholder="Write a note for this passage…"
+                    onBlur={(e) => {
+                      if (e.target.value.trim()) {
+                        void log.addNote({
+                          fileId: draftNote.fileId,
+                          fileName: draftNote.fileName,
+                          page: draftNote.page,
+                          sourceY: draftNote.sourceY,
+                          sourceH: draftNote.sourceH,
+                          text: e.target.value,
+                        });
+                      }
+                      setDraftNote(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') setDraftNote(null);
+                    }}
+                    style={{
+                      width: '100%',
+                      border: 0,
+                      background: 'transparent',
+                      resize: 'none',
+                      outline: 'none',
+                      fontFamily: T.serif,
+                      fontSize: 13,
+                      color: 'inherit',
+                      minHeight: 50,
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div
+        style={{
+          position: 'absolute',
+          top: 14,
+          left: 14,
+          right: 14,
+          height: 40,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 10,
+          pointerEvents: 'none',
+          zIndex: 80,
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+            padding: '8px 14px',
+            background: T.surface,
+            border: `1px solid ${T.rule}`,
+            borderRadius: 999,
+            pointerEvents: 'auto',
+            boxShadow: T.dark
+              ? '0 4px 16px rgba(0,0,0,.4)'
+              : '0 4px 16px rgba(20,30,60,.06)',
+          }}
+        >
+          <span style={{ fontFamily: T.serif, fontSize: 14, fontWeight: 500, letterSpacing: '-0.005em' }}>
+            DER
+          </span>
+          <span style={{ color: T.faint, fontFamily: T.mono, fontSize: 10 }}>/</span>
+          <span
+            style={{
+              fontSize: 12,
+              color: T.muted,
+              maxWidth: 220,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {projectName ?? 'Project'}
+          </span>
+          <span
+            style={{
+              padding: '2px 6px',
+              borderRadius: 4,
+              background: T.dark ? 'oklch(0.22 0.04 255)' : 'oklch(0.96 0.04 255)',
+              color: T.accent,
+              fontFamily: T.mono,
+              fontSize: 10,
+            }}
+          >
+            v1
+          </span>
+        </div>
+        <div style={{ flex: 1 }} />
+
+        <button
+          onClick={() => setTrackerOpen((o) => !o)}
+          aria-pressed={trackerOpen}
+          title="Tracker"
+          style={{
+            pointerEvents: 'auto',
+            border: `1px solid ${T.rule}`,
+            background: trackerOpen ? T.ink : T.surface,
+            color: trackerOpen ? T.bg : T.ink,
+            padding: '8px 14px',
+            borderRadius: 999,
+            fontFamily: T.sans,
+            fontSize: 12,
+            fontWeight: 500,
+            letterSpacing: '.04em',
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 8,
+          }}
+        >
+          <span style={{ fontFamily: T.mono, fontSize: 11 }}>⌧</span>
+          Tracker
+          {counts.total > 0 && (
+            <span
+              style={{
+                padding: '1px 7px',
+                borderRadius: 999,
+                background: trackerOpen ? T.bg : T.ink,
+                color: trackerOpen ? T.ink : T.bg,
+                fontFamily: T.mono,
+                fontSize: 10,
+              }}
+            >
+              {counts.total}
+            </span>
+          )}
+        </button>
+
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '6px 12px',
+            background: T.surface,
+            border: `1px solid ${T.rule}`,
+            borderRadius: 999,
+            pointerEvents: 'auto',
+            fontFamily: T.mono,
+            fontSize: 11,
+            color: T.muted,
+          }}
+        >
+          <button onClick={() => setZoom(Math.max(0.5, zoom - 0.1))} style={iconBtn(T)}>
+            −
+          </button>
+          <span style={{ width: 38, textAlign: 'center', color: T.ink }}>
+            {Math.round(zoom * 100)}%
+          </span>
+          <button onClick={() => setZoom(Math.min(2, zoom + 0.1))} style={iconBtn(T)}>
+            +
+          </button>
+        </div>
+        <button
+          onClick={onExport}
+          style={{
+            pointerEvents: 'auto',
+            border: 0,
+            background: T.ink,
+            color: T.bg,
+            padding: '9px 18px',
+            borderRadius: 999,
+            fontFamily: T.sans,
+            fontSize: 12,
+            fontWeight: 500,
+            letterSpacing: '.04em',
+            cursor: onExport ? 'pointer' : 'default',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 8,
+          }}
+        >
+          Export <span>↗</span>
+        </button>
+        <div
+          style={{
+            width: 32,
+            height: 32,
+            borderRadius: '50%',
+            pointerEvents: 'auto',
+            background: 'linear-gradient(135deg, oklch(0.7 0.12 25), oklch(0.55 0.16 320))',
+            color: 'white',
+            fontFamily: T.serif,
+            fontSize: 13,
+            fontWeight: 500,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          M
+        </div>
+      </div>
+
+      <div
+        onMouseEnter={() => setFileRailHover(true)}
+        onMouseLeave={() => setFileRailHover(false)}
+        style={{
+          position: 'absolute',
+          left: 0,
+          top: 70,
+          bottom: 38,
+          width: fileRailW,
+          zIndex: 56,
+        }}
+      >
+        <aside
+          style={{
+            position: 'absolute',
+            inset: 0,
+            background: T.surface,
+            border: `1px solid ${T.rule}`,
+            borderRadius: 14,
+            overflow: 'hidden',
+            boxShadow: fileRailExpanded
+              ? T.dark
+                ? '0 4px 16px rgba(0,0,0,.4), 20px 0 60px rgba(0,0,0,.5)'
+                : '0 4px 16px rgba(20,30,60,.06), 20px 0 60px rgba(20,30,60,.12)'
+              : T.dark
+                ? '0 4px 16px rgba(0,0,0,.4)'
+                : '0 4px 16px rgba(20,30,60,.06)',
+            transition: 'width 200ms cubic-bezier(.2,.8,.2,1), box-shadow 200ms',
+            display: 'flex',
+            flexDirection: 'column',
+            padding: fileRailExpanded ? '10px 0' : 0,
+          }}
+        >
+          {!fileRailExpanded ? (
+            <div
+              style={{
+                width: FILE_RAIL_CLOSED_W,
+                height: '100%',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                paddingTop: 18,
+                gap: 10,
+                userSelect: 'none',
+              }}
+            >
+              <div
+                style={{
+                  writingMode: 'vertical-rl',
+                  transform: 'rotate(180deg)',
+                  fontFamily: T.mono,
+                  fontSize: 9,
+                  letterSpacing: '.32em',
+                  color: T.muted,
+                  textTransform: 'uppercase',
+                  marginTop: 6,
+                }}
+              >
+                Files · {files.length}
+              </div>
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                  marginTop: 'auto',
+                  marginBottom: 18,
+                }}
+              >
+                {files.slice(0, 8).map((f) => (
+                  <div
+                    key={f.id}
+                    title={f.name}
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: '50%',
+                      background: f.id === activeFileId ? T.accent : T.rule,
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+          ) : (
+            <>
+              <div
+                style={{
+                  padding: '4px 16px 8px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <div
+                  style={{
+                    fontFamily: T.mono,
+                    fontSize: 9,
+                    letterSpacing: '.16em',
+                    color: T.muted,
+                    textTransform: 'uppercase',
+                  }}
+                >
+                  Files · {files.length}
+                </div>
+                <button
+                  onClick={() => setFileRailPinned((p) => !p)}
+                  title={fileRailPinned ? 'Unpin rail' : 'Pin rail open'}
+                  aria-pressed={fileRailPinned}
+                  style={{
+                    border: 0,
+                    background: 'transparent',
+                    color: fileRailPinned ? T.accent : T.muted,
+                    cursor: 'pointer',
+                    fontFamily: T.mono,
+                    fontSize: 11,
+                    padding: 2,
+                  }}
+                >
+                  {fileRailPinned ? '◉' : '○'}
+                </button>
+              </div>
+              <div style={{ flex: 1, overflowY: 'auto' }}>
+                {projectLoading && files.length === 0 && (
+                  <div
+                    style={{
+                      padding: '14px 16px',
+                      fontFamily: T.mono,
+                      fontSize: 10,
+                      letterSpacing: '.12em',
+                      color: T.faint,
+                      textTransform: 'uppercase',
+                    }}
+                  >
+                    Loading…
+                  </div>
+                )}
+                {!projectLoading && projectError && (
+                  <div
+                    style={{
+                      padding: '14px 16px',
+                      fontFamily: T.mono,
+                      fontSize: 10,
+                      letterSpacing: '.06em',
+                      color: 'oklch(0.55 0.18 25)',
+                    }}
+                  >
+                    {projectError.message}
+                  </div>
+                )}
+                {files.map((f) => {
+                  const active = f.id === activeFileId;
+                  const fileFlagged = citations.filter((c) => c.fileId === f.id).length;
+                  return (
+                    <div
+                      key={f.id}
+                      onClick={() => setActiveFileId(f.id)}
+                      style={{
+                        padding: '10px 14px',
+                        cursor: 'pointer',
+                        borderLeft: active ? `2px solid ${T.accent}` : '2px solid transparent',
+                        background: active
+                          ? T.dark
+                            ? 'oklch(0.20 0.005 250)'
+                            : 'oklch(0.97 0.005 80)'
+                          : 'transparent',
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: 10,
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontFamily: T.mono,
+                          fontSize: 9,
+                          color: T.faint,
+                          marginTop: 3,
+                          letterSpacing: '.08em',
+                        }}
+                      >
+                        {f.kind === 'pdf'
+                          ? 'PDF'
+                          : f.kind === 'image'
+                            ? 'IMG'
+                            : f.kind === 'docx'
+                              ? 'DOC'
+                              : 'FILE'}
+                      </span>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div
+                          style={{
+                            fontFamily: T.serif,
+                            fontSize: 13,
+                            lineHeight: 1.3,
+                            color: active ? T.ink : T.muted,
+                            letterSpacing: '-0.005em',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {f.name}
+                        </div>
+                        {fileFlagged > 0 && (
+                          <div
+                            style={{
+                              marginTop: 4,
+                              fontFamily: T.mono,
+                              fontSize: 9,
+                              color: REVIEW_STATUS.rejected.color,
+                              letterSpacing: '.06em',
+                            }}
+                          >
+                            ● {fileFlagged} flagged
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </aside>
+      </div>
+
+      <div
+        style={{
+          position: 'absolute',
+          bottom: 12,
+          left: '50%',
+          transform: 'translateX(-50%)',
+          fontFamily: T.mono,
+          fontSize: 10,
+          letterSpacing: '.14em',
+          color: T.faint,
+          textTransform: 'uppercase',
+          pointerEvents: 'none',
+          display: 'flex',
+          gap: 14,
+          alignItems: 'center',
+        }}
+      >
+        {counts.total > 0 ? (
+          <>
+            <span style={{ color: DECISION_BAND.approve.stroke }}>
+              {counts.approve} approve
+            </span>
+            <span style={{ opacity: 0.5 }}>·</span>
+            <span style={{ color: DECISION_BAND.reject.stroke }}>{counts.reject} reject</span>
+            <span style={{ opacity: 0.5 }}>·</span>
+            <span style={{ color: DECISION_BAND.hold.stroke }}>{counts.hold} hold</span>
+            <span style={{ opacity: 0.5 }}>·</span>
+            <span>{counts.notes} notes</span>
+          </>
+        ) : (
+          <span>select text to cite or note</span>
+        )}
+      </div>
+
+      {(pending || mainSelection) &&
+        (() => {
+          const root = pdfFrameRef.current?.closest('[data-workspace="1"]') as HTMLElement | null;
+          const rootRect = root?.getBoundingClientRect();
+          if (!root || !rootRect) return null;
+          const Sw = root.offsetWidth ? rootRect.width / root.offsetWidth : 1;
+          const rect = mainSelection?.rect ?? pending?.rect;
+          if (!rect) return null;
+          const left = (rect.left + rect.width / 2 - rootRect.left) / Sw;
+          const top = (rect.top - rootRect.top) / Sw - 48;
+          const sepStyle: React.CSSProperties = {
+            width: 1,
+            height: 14,
+            background: 'rgba(255,255,255,.2)',
+          };
+          const ghostBtn: React.CSSProperties = {
+            border: 0,
+            background: 'transparent',
+            color: T.bg,
+            cursor: 'pointer',
+            fontSize: 12,
+            fontWeight: 500,
+            padding: '4px 8px',
+          };
+          const statusBtn = (bg: string): React.CSSProperties => ({
+            border: 0,
+            background: canApplyStatus ? bg : 'rgba(255,255,255,0.08)',
+            color: canApplyStatus ? 'white' : 'rgba(255,255,255,0.35)',
+            cursor: canApplyStatus ? 'pointer' : 'not-allowed',
+            fontSize: 12,
+            fontWeight: 500,
+            padding: '6px 12px',
+            borderRadius: 999,
+            transition: 'all .15s',
+          });
+          return (
+            <div
+              style={{
+                position: 'absolute',
+                left,
+                top,
+                transform: 'translateX(-50%)',
+                background: T.ink,
+                color: T.bg,
+                borderRadius: 999,
+                padding: '6px 6px 6px 14px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                fontFamily: T.sans,
+                fontSize: 12,
+                fontWeight: 500,
+                boxShadow: '0 8px 28px rgba(0,0,0,.35)',
+                zIndex: 60,
+                pointerEvents: 'auto',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <button
+                onClick={openCiteDrawer}
+                style={{
+                  ...ghostBtn,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '4px 0',
+                }}
+              >
+                <span style={{ fontFamily: T.mono, fontSize: 11 }}>§</span> Cite
+              </button>
+              <span style={sepStyle} />
+              <button onClick={startNoteFromSelection} style={ghostBtn}>
+                Note
+              </button>
+              <span style={sepStyle} />
+              <button
+                disabled={!canApplyStatus}
+                title={canApplyStatus ? '' : 'Cite a regulation clause first'}
+                onClick={() => canApplyStatus && applyStatus('approve')}
+                style={statusBtn(DECISION_BAND.approve.stroke)}
+              >
+                Approve
+              </button>
+              <button
+                disabled={!canApplyStatus}
+                title={canApplyStatus ? '' : 'Cite a regulation clause first'}
+                onClick={() => canApplyStatus && applyStatus('reject')}
+                style={statusBtn(DECISION_BAND.reject.stroke)}
+              >
+                Reject
+              </button>
+              <button
+                disabled={!canApplyStatus}
+                title={canApplyStatus ? '' : 'Cite a regulation clause first'}
+                onClick={() => canApplyStatus && applyStatus('hold')}
+                style={statusBtn(DECISION_BAND.hold.stroke)}
+              >
+                Hold
+              </button>
+            </div>
+          );
+        })()}
+
+      <CitationDrawer
+        open={drawerOpen}
+        T={T}
+        sourceText={drawerSource?.text}
+        regulations={extraRegs}
+        onClose={() => {
+          setDrawerOpen(false);
+          setRequestedReg(null);
+          clearAnnotationFlow();
+        }}
+        onAttach={handleAttach}
+        onAddRegulation={async (file) => {
+          const reg = await uploadRegulation(file);
+          setExtraRegs((prev) => [...prev, reg]);
+          return reg;
+        }}
+        onWidthChange={setDrawerWidth}
+        requestedReg={requestedReg}
+        rightOffset={drawerRightOffset}
+        forceWidth={drawerCss}
+        alwaysExpanded
+      />
+
+      <TrackerPanel
+        T={T}
+        open={trackerOpen}
+        onClose={() => setTrackerOpen(false)}
+        onJump={onTrackerJump}
+        width={trackerWidth}
+      />
+    </div>
+  );
+}
