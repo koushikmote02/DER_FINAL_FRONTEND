@@ -3,7 +3,7 @@
  * Single place where every citation/note/regulation/log endpoint lives.
  */
 
-import { api, apiUpload } from '@shared/lib/api';
+import { api, apiUpload, BASE_URL } from '@shared/lib/api';
 
 import type {
   AttachedRef,
@@ -99,4 +99,76 @@ export async function uploadRegulation(file: File): Promise<UserRegulation> {
 
 export function deleteRegulationApi(id: string): Promise<{ ok: boolean }> {
   return api<{ ok: boolean }>(`/regulations/${id}`, { method: 'DELETE' });
+}
+
+// ── External search (AC / FR / regulations.gov) ────────────────────────────────
+
+export interface FindAcMeta {
+  ac: string;
+  key: string;
+  documentId: number;
+  url: string;
+}
+
+export function findAcMeta(ac: string, signal?: AbortSignal): Promise<FindAcMeta> {
+  return api<FindAcMeta>(`/forms/find?ac=${encodeURIComponent(ac)}&meta=1`, { signal });
+}
+
+/** Backend-proxied AC PDF URL for direct PDF.js / embed consumption. */
+export function acPdfUrl(ac: string, token: string | null): string {
+  const t = token ? `&token=${encodeURIComponent(token)}` : '';
+  return `${BASE_URL}/forms/find?ac=${encodeURIComponent(ac)}${t}`;
+}
+
+export interface FrSearchResult {
+  document_number: string;
+  title: string;
+  type: string;
+  publication_date: string;
+  html_url: string;
+  pdf_url?: string | null;
+  abstract?: string | null;
+}
+
+export interface FrSearchResponse {
+  count: number;
+  total_pages: number;
+  results: FrSearchResult[];
+}
+
+export function searchFederalRegister(
+  q: string,
+  signal?: AbortSignal,
+): Promise<FrSearchResponse> {
+  return api<FrSearchResponse>(
+    `/external/federal-register?q=${encodeURIComponent(q)}&per_page=10`,
+    { signal },
+  );
+}
+
+export interface RegSearchResult {
+  id: string;
+  type: string;
+  attributes: {
+    title: string;
+    documentType: string;
+    agencyId: string;
+    postedDate: string;
+  };
+  links: { self: string };
+}
+
+export interface RegSearchResponse {
+  data: RegSearchResult[];
+  meta?: { totalElements?: number };
+}
+
+export function searchRegulationsGov(
+  q: string,
+  signal?: AbortSignal,
+): Promise<RegSearchResponse> {
+  return api<RegSearchResponse>(
+    `/external/regulations/documents?q=${encodeURIComponent(q)}&page_size=10`,
+    { signal },
+  );
 }

@@ -61,16 +61,11 @@ const FILE_RAIL_OPEN_W = 240;
 const FILE_RAIL_CLOSED_W = 32;
 
 /**
- * Layout ratios (apply when workspace fills the viewport):
- *   - Tracker open : PDF ~52% | Reference 30% | Tracker 18%
- *   - Tracker closed: PDF ~70% | Reference 30%
- * File rail (collapsed 32px) sits flush at the left edge. Panels touch each
- * other (no inter-panel gap) so the whole viewport width is used. Drawer
- * width is clamped so PDF + reference + tracker can never overlap.
+ * Workspace fills the viewport edge-to-edge. PDF column and reference drawer
+ * split the remaining space equally so the citation PDF renders at the same
+ * width as the main PDF. User can drag the drawer divider to override.
  */
 const TRACKER_RATIO = 0.18;
-const DRAWER_RATIO = 0.30;
-/** Lower bounds so panels remain usable on small viewports. */
 const TRACKER_MIN = 300;
 const DRAWER_MIN = 340;
 
@@ -102,7 +97,6 @@ export function Marginalia({
   theme = 'light',
   onExport,
   workspaceWidth = 1440,
-  workspaceHeight = 900,
 }: Props): JSX.Element {
   const T = reviewTokens(theme);
   const {
@@ -163,49 +157,59 @@ export function Marginalia({
   const file = files.find((f) => f.id === activeFileId);
   const activeFileName = file?.name ?? 'Untitled';
 
-  // Frame width shrinks (drops the notes column) when the tracker is open so
-  // PDF + Reference + Tracker share the workspace without overlap. Notes are
-  // still visible in the TrackerPanel.
+  // Drop the notes column from canvas when tracker is open — notes are
+  // visible in the TrackerPanel anyway. Frees ~232px for main PDF without
+  // forcing horizontal scroll on narrow viewports.
   const showNotesColumn = !trackerOpen;
   const FRAME_WIDTH = showNotesColumn ? FRAME_WIDTH_FULL : FRAME_WIDTH_NARROW;
 
-  // Compute panel widths from workspace width so they scale with viewport.
-  // Drawer is clamped so [fileRail][PDF][drawer][tracker] always fit without
-  // overlap, even on smaller viewports.
+  // 3-way share: rail + canvas + drawer + tracker = workspace.
+  // canvas + drawer split (workspace - rail - tracker) equally so citation PDF
+  // matches main PDF width. Drop the notes column when tracker is open so the
+  // narrower FRAME lets canvas fit alongside drawer + tracker without
+  // squeezing citation below readable.
   const trackerWidth = trackerOpen
     ? Math.max(TRACKER_MIN, Math.round(workspaceWidth * TRACKER_RATIO))
     : 0;
   const leftRailRight = fileRailW;
-  // Reserve at least FRAME_WIDTH for the PDF column so panels never cover it.
-  const reservedForPdf = FRAME_WIDTH;
-  const maxDrawer = Math.max(
-    DRAWER_MIN,
-    workspaceWidth - leftRailRight - reservedForPdf - trackerWidth,
-  );
-  const drawerFromRatio = Math.round(workspaceWidth * DRAWER_RATIO);
-  const drawerRequested = drawerOverride ?? drawerFromRatio;
+  const splitSpace = workspaceWidth - leftRailRight - trackerWidth;
+  const drawerDefault = Math.round(splitSpace / 2);
+  const maxDrawer = Math.max(DRAWER_MIN, splitSpace - FRAME_WIDTH);
+  const drawerRequested = drawerOverride ?? drawerDefault;
   const drawerCss = Math.min(maxDrawer, Math.max(DRAWER_MIN, drawerRequested));
 
   const pdfFrameRef = useRef<HTMLDivElement | null>(null);
 
   // Scroll PDF frame to a target sourceY when tracker entry is selected.
-  // Polls because PdfCanvas renders pages asynchronously after file change.
+  // Polls because viewers (PdfCanvas / DocxViewer) render content
+  // asynchronously after file change; once content is tall enough we set
+  // scrollTop directly (smooth scroll can lose to DOM mutations) and re-assert
+  // it across a few rAFs so late innerHTML writes can't reset us back to 0.
   useEffect(() => {
     if (!scrollTarget) return;
     let cancelled = false;
     let attempts = 0;
-    const maxAttempts = 40;
+    const maxAttempts = 80;
+    const targetTop = Math.max(0, scrollTarget.sourceY - 80);
+
+    const assertScroll = (frame: HTMLDivElement, repeats: number): void => {
+      if (cancelled) return;
+      frame.scrollTop = targetTop;
+      if (repeats > 0) {
+        requestAnimationFrame(() => assertScroll(frame, repeats - 1));
+      }
+    };
+
     const tick = (): void => {
       if (cancelled) return;
       const frame = pdfFrameRef.current;
-      const targetTop = Math.max(0, scrollTarget.sourceY - 80);
-      if (frame && frame.scrollHeight > targetTop + 80) {
-        frame.scrollTo({ top: targetTop, behavior: 'smooth' });
+      if (frame && frame.scrollHeight > targetTop + 40) {
+        // Re-assert scrollTop across ~6 frames (~100ms) to defeat any
+        // post-mutation reset from the doc viewer.
+        assertScroll(frame, 6);
         return;
       }
-      if (attempts++ < maxAttempts) {
-        window.setTimeout(tick, 120);
-      }
+      if (attempts++ < maxAttempts) window.setTimeout(tick, 120);
     };
     tick();
     return () => {
@@ -369,9 +373,17 @@ export function Marginalia({
   const applyStatus = async (decision: Decision): Promise<void> => {
     const p = pinSelection();
     if (!p) return;
-    const id = await ensureCitationFor(p);
-    await log.setCitationDecision(id, decision);
-    clearAnnotationFlow();
+    try {
+      const id = await ensureCitationFor(p);
+      await log.setCitationDecision(id, decision);
+      clearAnnotationFlow();
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error('[citation] decision failed', err);
+      window.alert(
+        `Could not save decision: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   };
 
   const handleAttach = async (ref: AttachedRef): Promise<void> => {
@@ -421,16 +433,41 @@ export function Marginalia({
   const fileCitations = citations.filter((c) => c.fileId === activeFileId);
   const draftIsForActive = draftNote?.fileId === activeFileId;
 
+  const draftTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const saveDraftNote = (): void => {
+    if (!draftNote) return;
+    const text = draftTextareaRef.current?.value.trim() ?? '';
+    if (!text) {
+      setDraftNote(null);
+      return;
+    }
+    void log
+      .addNote({
+        fileId: draftNote.fileId,
+        fileName: draftNote.fileName,
+        page: draftNote.page,
+        sourceY: draftNote.sourceY,
+        sourceH: draftNote.sourceH,
+        text,
+      })
+      .catch((err) => {
+        // eslint-disable-next-line no-console
+        console.error('[note] save failed', err);
+        window.alert(`Note save failed: ${err instanceof Error ? err.message : err}`);
+      });
+    setDraftNote(null);
+  };
+
   return (
     <div
       data-workspace="1"
       style={{
-        width: workspaceWidth,
-        height: workspaceHeight,
+        position: 'relative',
+        width: '100%',
+        height: '100%',
         background: T.bg,
         color: T.ink,
         fontFamily: T.serif,
-        position: 'relative',
         overflow: 'hidden',
       }}
     >
@@ -444,8 +481,8 @@ export function Marginalia({
           right: 0,
           display: 'flex',
           flexDirection: 'row',
-          gap: 2,
-          background: T.faint,
+          gap: 0,
+          background: T.bg,
           minWidth: 0,
         }}
       >
@@ -684,7 +721,7 @@ export function Marginalia({
             display: 'flex',
             alignItems: 'flex-start',
             justifyContent: 'center',
-            padding: '24px 16px',
+            padding: '0 0 24px',
           }}
         >
           <div
@@ -879,6 +916,106 @@ export function Marginalia({
                               Remove
                             </button>
                           </div>
+                          <div
+                            style={{
+                              fontFamily: T.mono,
+                              fontSize: 8,
+                              letterSpacing: '.18em',
+                              color: T.faint,
+                              textTransform: 'uppercase',
+                              marginBottom: 4,
+                            }}
+                          >
+                            Source · {c.fileName}
+                            {c.page ? ` · p.${c.page}` : ''}
+                          </div>
+                          <div
+                            style={{
+                              paddingLeft: 10,
+                              borderLeft: `2px solid ${c.decision ? DECISION_BAND[c.decision].stroke : T.rule}`,
+                              fontFamily: T.serif,
+                              fontSize: 12.5,
+                              lineHeight: 1.45,
+                              color: T.ink,
+                              fontStyle: 'italic',
+                              maxHeight: 96,
+                              overflowY: 'auto',
+                              marginBottom: c.refs.length > 0 ? 12 : 0,
+                            }}
+                          >
+                            &quot;{c.sourceText}&quot;
+                          </div>
+                          <div
+                            style={{
+                              fontFamily: T.mono,
+                              fontSize: 8,
+                              letterSpacing: '.18em',
+                              color: T.faint,
+                              textTransform: 'uppercase',
+                              marginBottom: 4,
+                              paddingTop: 8,
+                              borderTop: `1px solid ${T.rule}`,
+                            }}
+                          >
+                            Cited from
+                          </div>
+                          {c.refs.length === 0 && (
+                            <div
+                              style={{
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 6,
+                                padding: '8px 0 4px',
+                              }}
+                            >
+                              <div
+                                style={{
+                                  fontFamily: T.serif,
+                                  fontSize: 12,
+                                  fontStyle: 'italic',
+                                  color: T.muted,
+                                }}
+                              >
+                                No regulation attached. Open the citation drawer to attach a clause.
+                              </div>
+                              <button
+                                onClick={() => {
+                                  setDrawerSource({
+                                    text: c.sourceText,
+                                    y: c.sourceY,
+                                    h: c.sourceH,
+                                  });
+                                  setPending({
+                                    fileId: c.fileId,
+                                    fileName: c.fileName,
+                                    page: c.page,
+                                    text: c.sourceText,
+                                    sourceY: c.sourceY,
+                                    sourceH: c.sourceH,
+                                    rects: c.rects ?? [],
+                                    rect: new DOMRect(0, 0, 0, 0),
+                                  });
+                                  setDrawerOpen(true);
+                                  setOpenPinId(null);
+                                }}
+                                style={{
+                                  alignSelf: 'flex-start',
+                                  border: `1px solid ${T.accent}`,
+                                  background: 'transparent',
+                                  color: T.accent,
+                                  padding: '4px 10px',
+                                  borderRadius: 999,
+                                  fontFamily: T.mono,
+                                  fontSize: 9,
+                                  letterSpacing: '.1em',
+                                  textTransform: 'uppercase',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                Cite regulation
+                              </button>
+                            </div>
+                          )}
                           {c.refs.map((r, i) => (
                             <div
                               key={i}
@@ -1055,23 +1192,17 @@ export function Marginalia({
                   }}
                 >
                   <textarea
+                    ref={draftTextareaRef}
                     autoFocus
-                    placeholder="Write a note for this passage…"
-                    onBlur={(e) => {
-                      if (e.target.value.trim()) {
-                        void log.addNote({
-                          fileId: draftNote.fileId,
-                          fileName: draftNote.fileName,
-                          page: draftNote.page,
-                          sourceY: draftNote.sourceY,
-                          sourceH: draftNote.sourceH,
-                          text: e.target.value,
-                        });
-                      }
-                      setDraftNote(null);
-                    }}
+                    placeholder="Write a note for this passage… (⌘↵ to save, Esc to cancel)"
                     onKeyDown={(e) => {
-                      if (e.key === 'Escape') setDraftNote(null);
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setDraftNote(null);
+                      } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                        e.preventDefault();
+                        saveDraftNote();
+                      }
                     }}
                     style={{
                       width: '100%',
@@ -1085,6 +1216,52 @@ export function Marginalia({
                       minHeight: 50,
                     }}
                   />
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'flex-end',
+                      gap: 8,
+                      marginTop: 8,
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setDraftNote(null)}
+                      style={{
+                        border: `1px solid ${T.dark ? 'oklch(0.40 0.05 75)' : 'oklch(0.85 0.07 90)'}`,
+                        background: 'transparent',
+                        color: 'inherit',
+                        padding: '4px 10px',
+                        borderRadius: 999,
+                        fontFamily: T.mono,
+                        fontSize: 10,
+                        letterSpacing: '.06em',
+                        textTransform: 'uppercase',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={saveDraftNote}
+                      style={{
+                        border: 0,
+                        background: T.ink,
+                        color: T.bg,
+                        padding: '4px 12px',
+                        borderRadius: 999,
+                        fontFamily: T.mono,
+                        fontSize: 10,
+                        letterSpacing: '.06em',
+                        textTransform: 'uppercase',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Save
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -1115,6 +1292,11 @@ export function Marginalia({
               setExtraRegs((prev) => [...prev, reg]);
               return reg;
             }}
+            onLoadExternal={(reg) =>
+              setExtraRegs((prev) =>
+                prev.find((r) => r.id === reg.id) ? prev : [...prev, reg],
+              )
+            }
             onWidthChange={setDrawerWidth}
             requestedReg={requestedReg}
             forceWidth={drawerCss}

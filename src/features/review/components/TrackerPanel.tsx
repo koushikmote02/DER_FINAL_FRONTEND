@@ -22,7 +22,7 @@ interface Props {
  * Right-rail collapsible panel listing every review action (citations + notes)
  * in chronological order. Sits above the CitationDrawer rail when open.
  */
-export function TrackerPanel({ T, open, onClose, onJump, width = 380 }: Props): JSX.Element | null {
+export function TrackerPanel({ T, open, onClose, onJump, width: _width = 380 }: Props): JSX.Element | null {
   const { log, counts } = useReviewLog();
 
   const sections = useMemo(() => {
@@ -39,6 +39,7 @@ export function TrackerPanel({ T, open, onClose, onJump, width = 380 }: Props): 
         width: '100%',
         height: '100%',
         background: T.surface,
+        borderLeft: `1px solid ${T.rule}`,
         display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
@@ -237,6 +238,7 @@ function CitationRow({
         <span style={{ color: T.faint }}>{formatRelativeTime(entry.createdAt)}</span>
       </div>
       <div
+        title={entry.fileName ?? ''}
         style={{
           marginTop: 4,
           fontFamily: T.mono,
@@ -248,7 +250,7 @@ function CitationRow({
           whiteSpace: 'nowrap',
         }}
       >
-        {entry.fileName}
+        {entry.fileName ? entry.fileName.split('/').pop() : ''}
         {entry.page ? ` · p.${entry.page}` : ''}
       </div>
       <div
@@ -312,6 +314,7 @@ function NoteRow({
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
+          gap: 8,
           fontFamily: T.mono,
           fontSize: 9,
           letterSpacing: '.12em',
@@ -319,8 +322,22 @@ function NoteRow({
           color: 'oklch(0.4 0.06 75)',
         }}
       >
-        <span>Note{entry.fileName ? ` · ${entry.fileName}` : ''}</span>
-        <span style={{ color: T.faint }}>{formatRelativeTime(entry.createdAt)}</span>
+        <span
+          title={entry.fileName ? `Note · ${entry.fileName}` : 'Note'}
+          style={{
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+            minWidth: 0,
+            flex: 1,
+          }}
+        >
+          Note
+          {entry.fileName ? ` · ${entry.fileName.split('/').pop()}` : ''}
+        </span>
+        <span style={{ color: T.faint, flexShrink: 0 }}>
+          {formatRelativeTime(entry.createdAt)}
+        </span>
       </div>
       <div
         style={{

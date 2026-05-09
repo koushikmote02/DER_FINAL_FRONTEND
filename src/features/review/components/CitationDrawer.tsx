@@ -1,7 +1,16 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 
+import { getToken } from '@shared/lib/api';
 import type { ThemeTokens } from '@shared/index';
 
+import {
+  acPdfUrl,
+  findAcMeta,
+  searchFederalRegister,
+  searchRegulationsGov,
+  type FrSearchResult,
+  type RegSearchResult,
+} from '../api';
 import type { AttachedRef, UserRegulation } from '../types';
 
 import { PdfCanvas } from './PdfCanvas';
@@ -18,7 +27,7 @@ interface Props {
   sourceText?: string;
   regulations: ReadonlyArray<UserRegulation>;
   onClose: () => void;
-  onAttach: (ref: AttachedRef) => void;
+  onAttach: (ref: AttachedRef) => void | Promise<void>;
   /** Upload a regulation file to the backend; resolves with the persisted record. */
   onAddRegulation: (file: File) => Promise<UserRegulation>;
   onWidthChange?: (w: number) => void;
@@ -36,6 +45,8 @@ interface Props {
   /** Force exact width (overrides internal drag state). Use to lock the
    *  drawer to a percentage of the viewport (e.g. 40%). */
   forceWidth?: number;
+  /** Append an external regulation (e.g. fetched AC) to the regulation list. */
+  onLoadExternal?: (reg: UserRegulation) => void;
 }
 
 interface RefSelection {
@@ -52,10 +63,11 @@ export function CitationDrawer({
   onAddRegulation,
   onWidthChange,
   requestedReg,
-  rightOffset = 14,
+  rightOffset: _rightOffset = 14,
   maxWidth = 900,
   alwaysExpanded = false,
   forceWidth,
+  onLoadExternal,
 }: Props): JSX.Element {
   const [activeId, setActiveId] = useState<string | null>(regulations[0]?.id ?? null);
   const [refSelection, setRefSelection] = useState<RefSelection | null>(null);
@@ -64,6 +76,46 @@ export function CitationDrawer({
   const [dragging, setDragging] = useState(false);
   const [scrollToText, setScrollToText] = useState<{ text: string; nonce: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [query, setQuery] = useState('');
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [results, setResults] = useState<{
+    fr: FrSearchResult[];
+    reg: RegSearchResult[];
+  } | null>(null);
+
+  const runSearch = async (raw: string): Promise<void> => {
+    const q = raw.trim();
+    if (!q || searching) return;
+    setSearching(true);
+    setSearchError(null);
+    setResults(null);
+    try {
+      if (/^AC\s+/i.test(q) || /^\d+[-./][\w\-./]+$/i.test(q)) {
+        const meta = await findAcMeta(q);
+        const url = acPdfUrl(meta.key || meta.ac, getToken());
+        const reg: UserRegulation = {
+          id: `ac-${meta.key || meta.ac}`,
+          name: meta.ac,
+          url,
+        };
+        onLoadExternal?.(reg);
+        setActiveId(reg.id);
+        setQuery('');
+      } else {
+        const [fr, regs] = await Promise.all([
+          searchFederalRegister(q).catch(() => ({ results: [] as FrSearchResult[] })),
+          searchRegulationsGov(q).catch(() => ({ data: [] as RegSearchResult[] })),
+        ]);
+        setResults({ fr: fr.results ?? [], reg: regs.data ?? [] });
+      }
+    } catch (err) {
+      setSearchError(err instanceof Error ? err.message : 'Search failed');
+    } finally {
+      setSearching(false);
+    }
+  };
 
   useEffect(() => {
     if (!requestedReg) return;
@@ -136,7 +188,9 @@ export function CitationDrawer({
 
   const railWidth = 32;
   const effectiveWidth = forceWidth ?? Math.min(width, maxWidth);
-  const drawerWidth = expanded ? effectiveWidth : railWidth;
+  // Width is driven by parent layout (aside fills 100%); kept for clarity.
+  const _drawerWidth = expanded ? effectiveWidth : railWidth;
+  void _drawerWidth;
 
   return (
     <Fragment>
@@ -231,70 +285,6 @@ export function CitationDrawer({
                 }}
               />
 
-              <div
-                style={{
-                  padding: '14px 22px 12px 18px',
-                  borderBottom: `1px solid ${T.rule}`,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  background: T.surface,
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <div
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      setDragging(true);
-                    }}
-                    title="Drag to resize"
-                    style={{
-                      cursor: 'ew-resize',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 2,
-                      padding: '4px 2px',
-                      marginLeft: -4,
-                    }}
-                  >
-                    {[0, 1, 2, 3].map((i) => (
-                      <div
-                        key={i}
-                        style={{ width: 14, height: 1, background: T.muted, opacity: 0.5 }}
-                      />
-                    ))}
-                  </div>
-                  <div
-                    style={{
-                      fontFamily: T.mono,
-                      fontSize: 9,
-                      letterSpacing: '.22em',
-                      color: T.muted,
-                      textTransform: 'uppercase',
-                    }}
-                  >
-                    Reference workspace
-                  </div>
-                </div>
-                {open && (
-                  <button
-                    onClick={onClose}
-                    style={{
-                      border: 0,
-                      background: 'transparent',
-                      color: T.muted,
-                      cursor: 'pointer',
-                      fontFamily: T.mono,
-                      fontSize: 14,
-                      lineHeight: 1,
-                      padding: 4,
-                    }}
-                  >
-                    ✕
-                  </button>
-                )}
-              </div>
-
               {sourceText && (
                 <div
                   style={{
@@ -338,11 +328,252 @@ export function CitationDrawer({
 
               <div
                 style={{
+                  position: 'relative',
+                  padding: '8px 14px',
+                  borderBottom: `1px solid ${T.rule}`,
+                  background: T.surface,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                }}
+              >
+                <span
+                  style={{
+                    color: T.muted,
+                    fontFamily: T.mono,
+                    fontSize: 13,
+                    lineHeight: 1,
+                  }}
+                >
+                  ⌕
+                </span>
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void runSearch(query);
+                    }
+                    if (e.key === 'Escape') {
+                      setQuery('');
+                      setResults(null);
+                      setSearchError(null);
+                    }
+                  }}
+                  placeholder="Search regs · AC 27-1B · Federal Register · keywords"
+                  style={{
+                    flex: 1,
+                    border: 0,
+                    background: 'transparent',
+                    outline: 'none',
+                    fontFamily: T.sans,
+                    fontSize: 12,
+                    color: T.ink,
+                    minWidth: 0,
+                  }}
+                />
+                {searching && (
+                  <span style={{ fontFamily: T.mono, fontSize: 10, color: T.muted }}>
+                    searching…
+                  </span>
+                )}
+                {(results || searchError) && !searching && (
+                  <button
+                    onClick={() => {
+                      setResults(null);
+                      setSearchError(null);
+                      setQuery('');
+                    }}
+                    title="Clear results"
+                    style={{
+                      border: 0,
+                      background: 'transparent',
+                      color: T.muted,
+                      cursor: 'pointer',
+                      fontFamily: T.mono,
+                      fontSize: 11,
+                      padding: '2px 6px',
+                    }}
+                  >
+                    ✕
+                  </button>
+                )}
+                {(results || searchError) && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: '100%',
+                      left: 0,
+                      right: 0,
+                      background: T.surface,
+                      border: `1px solid ${T.rule}`,
+                      borderTop: 0,
+                      maxHeight: 360,
+                      overflowY: 'auto',
+                      zIndex: 20,
+                      boxShadow: T.dark
+                        ? '0 12px 28px rgba(0,0,0,.5)'
+                        : '0 12px 28px rgba(20,30,60,.12)',
+                    }}
+                  >
+                    {searchError && (
+                      <div
+                        style={{
+                          padding: '12px 16px',
+                          fontFamily: T.mono,
+                          fontSize: 11,
+                          color: 'oklch(0.55 0.18 25)',
+                        }}
+                      >
+                        {searchError}
+                      </div>
+                    )}
+                    {results && results.fr.length === 0 && results.reg.length === 0 && (
+                      <div
+                        style={{
+                          padding: '14px 16px',
+                          fontFamily: T.mono,
+                          fontSize: 10,
+                          letterSpacing: '.12em',
+                          color: T.faint,
+                          textTransform: 'uppercase',
+                        }}
+                      >
+                        No matches
+                      </div>
+                    )}
+                    {results && results.fr.length > 0 && (
+                      <div>
+                        <div
+                          style={{
+                            padding: '10px 16px 8px',
+                            fontFamily: T.mono,
+                            fontSize: 11,
+                            fontWeight: 700,
+                            letterSpacing: '.18em',
+                            color: T.ink,
+                            textTransform: 'uppercase',
+                            background: T.dark
+                              ? 'oklch(0.22 0.04 255)'
+                              : 'oklch(0.94 0.04 255)',
+                            borderBottom: `1px solid ${T.rule}`,
+                          }}
+                        >
+                          Federal Register · {results.fr.length}
+                        </div>
+                        {results.fr.map((r) => (
+                          <a
+                            key={`fr-${r.document_number}`}
+                            href={r.html_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{
+                              display: 'block',
+                              padding: '8px 16px',
+                              borderTop: `1px solid ${T.rule}`,
+                              textDecoration: 'none',
+                              color: T.ink,
+                            }}
+                          >
+                            <div
+                              style={{
+                                fontFamily: T.serif,
+                                fontSize: 13,
+                                lineHeight: 1.35,
+                                marginBottom: 3,
+                              }}
+                            >
+                              {r.title}
+                            </div>
+                            <div
+                              style={{
+                                fontFamily: T.mono,
+                                fontSize: 9,
+                                letterSpacing: '.08em',
+                                color: T.muted,
+                                textTransform: 'uppercase',
+                              }}
+                            >
+                              {r.type} · {r.publication_date} · {r.document_number}
+                            </div>
+                          </a>
+                        ))}
+                      </div>
+                    )}
+                    {results && results.reg.length > 0 && (
+                      <div>
+                        <div
+                          style={{
+                            padding: '10px 16px 8px',
+                            fontFamily: T.mono,
+                            fontSize: 11,
+                            fontWeight: 700,
+                            letterSpacing: '.18em',
+                            color: T.ink,
+                            textTransform: 'uppercase',
+                            background: T.dark
+                              ? 'oklch(0.22 0.04 255)'
+                              : 'oklch(0.94 0.04 255)',
+                            borderTop: results.fr.length > 0 ? `1px solid ${T.rule}` : 0,
+                            borderBottom: `1px solid ${T.rule}`,
+                          }}
+                        >
+                          Regulations.gov · {results.reg.length}
+                        </div>
+                        {results.reg.map((d) => (
+                          <a
+                            key={`reg-${d.id}`}
+                            href={`https://www.regulations.gov/document/${d.id}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{
+                              display: 'block',
+                              padding: '8px 16px',
+                              borderTop: `1px solid ${T.rule}`,
+                              textDecoration: 'none',
+                              color: T.ink,
+                            }}
+                          >
+                            <div
+                              style={{
+                                fontFamily: T.serif,
+                                fontSize: 13,
+                                lineHeight: 1.35,
+                                marginBottom: 3,
+                              }}
+                            >
+                              {d.attributes.title}
+                            </div>
+                            <div
+                              style={{
+                                fontFamily: T.mono,
+                                fontSize: 9,
+                                letterSpacing: '.08em',
+                                color: T.muted,
+                                textTransform: 'uppercase',
+                              }}
+                            >
+                              {d.attributes.documentType} · {d.attributes.agencyId} ·{' '}
+                              {d.attributes.postedDate.slice(0, 10)}
+                            </div>
+                          </a>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div
+                style={{
                   display: 'flex',
                   alignItems: 'flex-end',
                   background: T.bg,
                   paddingLeft: 12,
-                  paddingTop: 8,
+                  paddingRight: 4,
+                  paddingTop: 4,
                   borderBottom: `1px solid ${T.rule}`,
                   gap: 2,
                   overflowX: 'auto',
@@ -363,7 +594,7 @@ export function CitationDrawer({
                           : `1px solid ${T.rule}`,
                         background: isActive ? T.surface : 'transparent',
                         cursor: 'pointer',
-                        padding: '8px 14px',
+                        padding: '5px 12px',
                         marginBottom: -1,
                         borderRadius: '6px 6px 0 0',
                         fontFamily: T.mono,
@@ -398,7 +629,7 @@ export function CitationDrawer({
                     border: `1px dashed ${T.rule}`,
                     background: 'transparent',
                     cursor: uploading ? 'wait' : 'pointer',
-                    padding: '8px 12px',
+                    padding: '5px 10px',
                     marginBottom: -1,
                     borderRadius: '6px 6px 0 0',
                     fontFamily: T.mono,
@@ -418,40 +649,66 @@ export function CitationDrawer({
                   onChange={handleFile}
                   style={{ display: 'none' }}
                 />
+                <div style={{ flex: 1 }} />
+                {open && (
+                  <button
+                    onClick={onClose}
+                    aria-label="Close reference"
+                    title="Close reference"
+                    style={{
+                      border: 0,
+                      background: 'transparent',
+                      color: T.muted,
+                      cursor: 'pointer',
+                      fontFamily: T.mono,
+                      fontSize: 13,
+                      lineHeight: 1,
+                      padding: '4px 8px',
+                      marginBottom: -1,
+                      flexShrink: 0,
+                      alignSelf: 'center',
+                    }}
+                  >
+                    ✕
+                  </button>
+                )}
               </div>
 
               <div
                 style={{
                   flex: 1,
                   overflow: 'auto',
-                  padding: '18px 22px',
+                  padding: '6px 22px 18px',
                   background: T.dark ? 'oklch(0.16 0.005 250)' : 'oklch(0.96 0.005 80)',
                   position: 'relative',
                 }}
               >
-                {active && (
-                  <div
-                    style={{
-                      margin: '0 auto',
-                      width: Math.min(width - 60, 460),
-                      boxShadow: T.dark
-                        ? '0 12px 40px rgba(0,0,0,.5)'
-                        : '0 12px 40px rgba(20,30,60,.12)',
-                      border: `1px solid ${T.rule}`,
-                    }}
-                  >
-                    <PdfCanvas
-                      key={active.id}
-                      url={active.url}
-                      width={Math.min(width - 60, 460)}
-                      T={T}
-                      onSelectionChange={(s) => setRefSelection(s ? { text: s.text } : null)}
-                      scrollToText={
-                        scrollToText && active.id === activeId ? scrollToText : null
-                      }
-                    />
-                  </div>
-                )}
+                {active && (() => {
+                  const pdfW = Math.max(420, Math.min(width - 44, 820));
+                  return (
+                    <div
+                      style={{
+                        margin: '0 auto',
+                        width: pdfW,
+                        boxShadow: T.dark
+                          ? '0 12px 40px rgba(0,0,0,.5)'
+                          : '0 12px 40px rgba(20,30,60,.12)',
+                        border: `1px solid ${T.rule}`,
+                      }}
+                    >
+                      <PdfCanvas
+                        key={active.id}
+                        url={active.url}
+                        width={pdfW}
+                        T={T}
+                        onSelectionChange={(s) => setRefSelection(s ? { text: s.text } : null)}
+                        scrollToText={
+                          scrollToText && active.id === activeId ? scrollToText : null
+                        }
+                      />
+                    </div>
+                  );
+                })()}
                 {!active && (
                   <div
                     style={{
@@ -468,94 +725,86 @@ export function CitationDrawer({
                 )}
               </div>
 
-              <div
-                style={{
-                  padding: '14px 20px',
-                  borderTop: `1px solid ${T.rule}`,
-                  background: T.surface,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 12,
-                  minHeight: 64,
-                }}
-              >
-                {refSelection ? (
-                  <Fragment>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div
-                        style={{
-                          fontFamily: T.mono,
-                          fontSize: 8,
-                          letterSpacing: '.2em',
-                          color: T.faint,
-                          textTransform: 'uppercase',
-                          marginBottom: 3,
-                        }}
-                      >
-                        Citation
-                      </div>
-                      <div
-                        style={{
-                          fontFamily: T.serif,
-                          fontSize: 12,
-                          lineHeight: 1.4,
-                          color: T.ink,
-                          whiteSpace: 'nowrap',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                        }}
-                      >
-                        &quot;{refSelection.text}&quot;
-                      </div>
-                    </div>
-                    <button
-                      onClick={() => {
-                        onAttach({
-                          text: refSelection.text,
-                          fromName: active?.name ?? 'Untitled',
-                          fromId: active?.id,
-                        });
-                        window.getSelection()?.removeAllRanges();
-                        setRefSelection(null);
-                      }}
+              {refSelection && (
+                <div
+                  style={{
+                    padding: '14px 20px',
+                    borderTop: `1px solid ${T.rule}`,
+                    background: T.surface,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 12,
+                    minHeight: 64,
+                  }}
+                >
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div
                       style={{
-                        border: 0,
-                        background: T.ink,
-                        color: T.bg,
-                        padding: '10px 18px',
-                        borderRadius: 999,
-                        fontFamily: T.sans,
-                        fontSize: 12,
-                        fontWeight: 500,
-                        letterSpacing: '.04em',
-                        cursor: 'pointer',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        flexShrink: 0,
+                        fontFamily: T.mono,
+                        fontSize: 8,
+                        letterSpacing: '.2em',
+                        color: T.faint,
+                        textTransform: 'uppercase',
+                        marginBottom: 3,
                       }}
                     >
-                      Attach citation <span>→</span>
-                    </button>
-                  </Fragment>
-                ) : (
-                  <div
+                      Citation
+                    </div>
+                    <div
+                      style={{
+                        fontFamily: T.serif,
+                        fontSize: 12,
+                        lineHeight: 1.4,
+                        color: T.ink,
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      &quot;{refSelection.text}&quot;
+                    </div>
+                  </div>
+                  <button
+                    onClick={async () => {
+                      try {
+                        await Promise.resolve(
+                          onAttach({
+                            text: refSelection.text,
+                            fromName: active?.name ?? 'Untitled',
+                            fromId: active?.id,
+                          }),
+                        );
+                        window.getSelection()?.removeAllRanges();
+                        setRefSelection(null);
+                      } catch (err) {
+                        // eslint-disable-next-line no-console
+                        console.error('[citation] attach failed', err);
+                        window.alert(
+                          `Could not attach citation: ${err instanceof Error ? err.message : String(err)}`,
+                        );
+                      }
+                    }}
                     style={{
-                      flex: 1,
-                      fontFamily: T.mono,
-                      fontSize: 10,
-                      letterSpacing: '.12em',
-                      color: T.faint,
-                      textTransform: 'uppercase',
-                      textAlign: 'center',
+                      border: 0,
+                      background: T.ink,
+                      color: T.bg,
+                      padding: '10px 18px',
+                      borderRadius: 999,
+                      fontFamily: T.sans,
+                      fontSize: 12,
+                      fontWeight: 500,
+                      letterSpacing: '.04em',
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      flexShrink: 0,
                     }}
                   >
-                    {open
-                      ? 'Select a clause in the regulation to attach'
-                      : 'Hover or click cite to begin'}
-                  </div>
-                )}
-              </div>
+                    Attach citation <span>→</span>
+                  </button>
+                </div>
+              )}
             </Fragment>
           )}
       </aside>

@@ -259,10 +259,12 @@ export function ReviewLogProvider({ projectId, children }: ProviderProps): JSX.E
       // Use functional setState to read the latest citation list — avoids the
       // race where citationsRef hasn't flushed yet after a fresh addCitation.
       let originalDecision: Decision | null | undefined;
+      let currentRefs: AttachedRef[] = [];
       setCitations((prev) => {
         const found = prev.find((c) => c.id === realId);
         if (!found) return prev;
         originalDecision = found.decision;
+        currentRefs = found.refs;
         return prev.map((c) =>
           c.id === realId
             ? { ...c, decision, updatedAt: new Date().toISOString() }
@@ -271,8 +273,21 @@ export function ReviewLogProvider({ projectId, children }: ProviderProps): JSX.E
       });
       if (originalDecision === undefined) return;
       try {
-        const updated = await patchCitation(realId, { decision });
-        setCitations((prev) => prev.map((c) => (c.id === realId ? updated : c)));
+        // Send refs alongside decision so backends that whole-row-replace on
+        // PATCH (rather than column-merge) don't blank out attached refs.
+        const updated = await patchCitation(realId, { decision, refs: currentRefs });
+        setCitations((prev) =>
+          prev.map((c) =>
+            c.id === realId
+              ? {
+                  ...c,
+                  decision: updated.decision,
+                  refs: updated.refs && updated.refs.length > 0 ? updated.refs : c.refs,
+                  updatedAt: updated.updatedAt,
+                }
+              : c,
+          ),
+        );
       } catch (err) {
         setCitations((prev) =>
           prev.map((c) => (c.id === realId ? { ...c, decision: originalDecision ?? null } : c)),
@@ -288,10 +303,12 @@ export function ReviewLogProvider({ projectId, children }: ProviderProps): JSX.E
     async (citationId: string, ref: AttachedRef): Promise<void> => {
       const realId = await resolveId(citationId);
       let computedRefs: AttachedRef[] | null = null;
+      let currentDecision: Decision | null = null;
       setCitations((prev) => {
         const found = prev.find((c) => c.id === realId);
         if (!found) return prev;
         computedRefs = [...found.refs, ref];
+        currentDecision = found.decision;
         return prev.map((c) =>
           c.id === realId
             ? { ...c, refs: computedRefs as AttachedRef[], updatedAt: new Date().toISOString() }
@@ -300,8 +317,24 @@ export function ReviewLogProvider({ projectId, children }: ProviderProps): JSX.E
       });
       if (!computedRefs) return;
       try {
-        const updated = await patchCitation(realId, { refs: computedRefs });
-        setCitations((prev) => prev.map((c) => (c.id === realId ? updated : c)));
+        // Send decision alongside refs so backends that whole-row-replace on
+        // PATCH don't blank out the existing decision.
+        const updated = await patchCitation(realId, {
+          refs: computedRefs,
+          decision: currentDecision,
+        });
+        setCitations((prev) =>
+          prev.map((c) =>
+            c.id === realId
+              ? {
+                  ...c,
+                  refs: updated.refs && updated.refs.length > 0 ? updated.refs : (computedRefs as AttachedRef[]),
+                  decision: updated.decision ?? c.decision,
+                  updatedAt: updated.updatedAt,
+                }
+              : c,
+          ),
+        );
       } catch (err) {
         setCitations((prev) =>
           prev.map((c) =>
