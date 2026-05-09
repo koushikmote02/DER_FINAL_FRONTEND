@@ -444,8 +444,8 @@ export function Marginalia({
           right: 0,
           display: 'flex',
           flexDirection: 'row',
-          gap: 1,
-          background: T.rule,
+          gap: 2,
+          background: T.faint,
           minWidth: 0,
         }}
       >
