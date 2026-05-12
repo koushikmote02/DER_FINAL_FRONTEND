@@ -5,11 +5,8 @@ import type { ThemeTokens } from '@shared/index';
 
 import {
   acPdfUrl,
-  findAcMeta,
-  searchFederalRegister,
-  searchRegulationsGov,
-  type FrSearchResult,
-  type RegSearchResult,
+  searchUnified,
+  type UnifiedSearchResponse,
 } from '../api';
 import type { AttachedRef, UserRegulation } from '../types';
 
@@ -80,10 +77,7 @@ export function CitationDrawer({
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
-  const [results, setResults] = useState<{
-    fr: FrSearchResult[];
-    reg: RegSearchResult[];
-  } | null>(null);
+  const [results, setResults] = useState<UnifiedSearchResponse | null>(null);
 
   const runSearch = async (raw: string): Promise<void> => {
     const q = raw.trim();
@@ -92,24 +86,22 @@ export function CitationDrawer({
     setSearchError(null);
     setResults(null);
     try {
-      if (/^AC\s+/i.test(q) || /^\d+[-./][\w\-./]+$/i.test(q)) {
-        const meta = await findAcMeta(q);
-        const url = acPdfUrl(meta.key || meta.ac, getToken());
-        const reg: UserRegulation = {
-          id: `ac-${meta.key || meta.ac}`,
-          name: meta.ac,
-          url,
-        };
+      const data = await searchUnified(q, undefined, 10);
+      // AC hits → load PDF directly as a regulation tab (keeps existing flow).
+      if (
+        data.detected === 'ac-number' &&
+        data.top &&
+        (data.top.kind === 'ac' || /\/forms\/find/.test(data.top.url))
+      ) {
+        const ac = data.top.label;
+        const url = acPdfUrl(ac, getToken());
+        const reg: UserRegulation = { id: `ac-${ac}`, name: ac, url };
         onLoadExternal?.(reg);
         setActiveId(reg.id);
         setQuery('');
-      } else {
-        const [fr, regs] = await Promise.all([
-          searchFederalRegister(q).catch(() => ({ results: [] as FrSearchResult[] })),
-          searchRegulationsGov(q).catch(() => ({ data: [] as RegSearchResult[] })),
-        ]);
-        setResults({ fr: fr.results ?? [], reg: regs.data ?? [] });
+        return;
       }
+      setResults(data);
     } catch (err) {
       setSearchError(err instanceof Error ? err.message : 'Search failed');
     } finally {
@@ -430,21 +422,65 @@ export function CitationDrawer({
                         {searchError}
                       </div>
                     )}
-                    {results && results.fr.length === 0 && results.reg.length === 0 && (
-                      <div
+                    {results &&
+                      !results.top &&
+                      !results.results.cfr &&
+                      results.results.federalRegister.results.length === 0 &&
+                      results.results.regulations.data.length === 0 && (
+                        <div
+                          style={{
+                            padding: '14px 16px',
+                            fontFamily: T.mono,
+                            fontSize: 10,
+                            letterSpacing: '.12em',
+                            color: T.faint,
+                            textTransform: 'uppercase',
+                          }}
+                        >
+                          No matches
+                        </div>
+                      )}
+                    {results && results.top && (
+                      <a
+                        href={results.top.htmlUrl ?? results.top.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
                         style={{
-                          padding: '14px 16px',
-                          fontFamily: T.mono,
-                          fontSize: 10,
-                          letterSpacing: '.12em',
-                          color: T.faint,
-                          textTransform: 'uppercase',
+                          display: 'block',
+                          padding: '12px 16px',
+                          textDecoration: 'none',
+                          color: T.ink,
+                          borderBottom: `1px solid ${T.rule}`,
+                          background: T.dark
+                            ? 'oklch(0.26 0.06 255)'
+                            : 'oklch(0.96 0.05 255)',
                         }}
                       >
-                        No matches
-                      </div>
+                        <div
+                          style={{
+                            fontFamily: T.mono,
+                            fontSize: 8,
+                            letterSpacing: '.22em',
+                            color: T.muted,
+                            textTransform: 'uppercase',
+                            marginBottom: 4,
+                          }}
+                        >
+                          Top match · {results.top.kind} · {results.detected}
+                        </div>
+                        <div
+                          style={{
+                            fontFamily: T.serif,
+                            fontSize: 14,
+                            lineHeight: 1.35,
+                            color: T.ink,
+                          }}
+                        >
+                          {results.top.label}
+                        </div>
+                      </a>
                     )}
-                    {results && results.fr.length > 0 && (
+                    {results && results.results.cfr && (
                       <div>
                         <div
                           style={{
@@ -461,9 +497,66 @@ export function CitationDrawer({
                             borderBottom: `1px solid ${T.rule}`,
                           }}
                         >
-                          Federal Register · {results.fr.length}
+                          eCFR
                         </div>
-                        {results.fr.map((r) => (
+                        <a
+                          href={results.results.cfr.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{
+                            display: 'block',
+                            padding: '8px 16px',
+                            borderTop: `1px solid ${T.rule}`,
+                            textDecoration: 'none',
+                            color: T.ink,
+                          }}
+                        >
+                          <div
+                            style={{
+                              fontFamily: T.serif,
+                              fontSize: 13,
+                              lineHeight: 1.35,
+                              marginBottom: 3,
+                            }}
+                          >
+                            {results.results.cfr.label}
+                          </div>
+                          <div
+                            style={{
+                              fontFamily: T.mono,
+                              fontSize: 9,
+                              letterSpacing: '.08em',
+                              color: T.muted,
+                              textTransform: 'uppercase',
+                            }}
+                          >
+                            Title {results.results.cfr.title} · Part {results.results.cfr.part} · §{' '}
+                            {results.results.cfr.section}
+                            {results.results.cfr.date ? ` · ${results.results.cfr.date}` : ''}
+                          </div>
+                        </a>
+                      </div>
+                    )}
+                    {results && results.results.federalRegister.results.length > 0 && (
+                      <div>
+                        <div
+                          style={{
+                            padding: '10px 16px 8px',
+                            fontFamily: T.mono,
+                            fontSize: 11,
+                            fontWeight: 700,
+                            letterSpacing: '.18em',
+                            color: T.ink,
+                            textTransform: 'uppercase',
+                            background: T.dark
+                              ? 'oklch(0.22 0.04 255)'
+                              : 'oklch(0.94 0.04 255)',
+                            borderBottom: `1px solid ${T.rule}`,
+                          }}
+                        >
+                          Federal Register · {results.results.federalRegister.results.length}
+                        </div>
+                        {results.results.federalRegister.results.map((r) => (
                           <a
                             key={`fr-${r.document_number}`}
                             href={r.html_url}
@@ -502,7 +595,7 @@ export function CitationDrawer({
                         ))}
                       </div>
                     )}
-                    {results && results.reg.length > 0 && (
+                    {results && results.results.regulations.data.length > 0 && (
                       <div>
                         <div
                           style={{
@@ -516,13 +609,16 @@ export function CitationDrawer({
                             background: T.dark
                               ? 'oklch(0.22 0.04 255)'
                               : 'oklch(0.94 0.04 255)',
-                            borderTop: results.fr.length > 0 ? `1px solid ${T.rule}` : 0,
+                            borderTop:
+                              results.results.federalRegister.results.length > 0
+                                ? `1px solid ${T.rule}`
+                                : 0,
                             borderBottom: `1px solid ${T.rule}`,
                           }}
                         >
-                          Regulations.gov · {results.reg.length}
+                          Regulations.gov · {results.results.regulations.data.length}
                         </div>
-                        {results.reg.map((d) => (
+                        {results.results.regulations.data.map((d) => (
                           <a
                             key={`reg-${d.id}`}
                             href={`https://www.regulations.gov/document/${d.id}`}

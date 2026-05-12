@@ -101,18 +101,7 @@ export function deleteRegulationApi(id: string): Promise<{ ok: boolean }> {
   return api<{ ok: boolean }>(`/regulations/${id}`, { method: 'DELETE' });
 }
 
-// ── External search (AC / FR / regulations.gov) ────────────────────────────────
-
-export interface FindAcMeta {
-  ac: string;
-  key: string;
-  documentId: number;
-  url: string;
-}
-
-export function findAcMeta(ac: string, signal?: AbortSignal): Promise<FindAcMeta> {
-  return api<FindAcMeta>(`/forms/find?ac=${encodeURIComponent(ac)}&meta=1`, { signal });
-}
+// ── External search ────────────────────────────────────────────────────────────
 
 /** Backend-proxied AC PDF URL for direct PDF.js / embed consumption. */
 export function acPdfUrl(ac: string, token: string | null): string {
@@ -130,22 +119,6 @@ export interface FrSearchResult {
   abstract?: string | null;
 }
 
-export interface FrSearchResponse {
-  count: number;
-  total_pages: number;
-  results: FrSearchResult[];
-}
-
-export function searchFederalRegister(
-  q: string,
-  signal?: AbortSignal,
-): Promise<FrSearchResponse> {
-  return api<FrSearchResponse>(
-    `/external/federal-register?q=${encodeURIComponent(q)}&per_page=10`,
-    { signal },
-  );
-}
-
 export interface RegSearchResult {
   id: string;
   type: string;
@@ -158,17 +131,52 @@ export interface RegSearchResult {
   links: { self: string };
 }
 
-export interface RegSearchResponse {
-  data: RegSearchResult[];
-  meta?: { totalElements?: number };
+// ── Unified search (server detects intent + phrase-quotes for FR/Regs) ─────────
+
+export type UnifiedSearchDetected =
+  | 'cfr-section'
+  | 'ac-number'
+  | 'fr-doc-number'
+  | 'regulations-doc-id'
+  | 'fulltext'
+  | 'empty';
+
+export interface UnifiedSearchTop {
+  kind: string;
+  label: string;
+  url: string;
+  metaUrl?: string;
+  htmlUrl?: string;
 }
 
-export function searchRegulationsGov(
+export interface UnifiedCfrHit {
+  title: number;
+  section: string;
+  part: string;
+  url: string;
+  label: string;
+  date?: string;
+  ecfrXmlUrl?: string;
+}
+
+export interface UnifiedSearchResponse {
+  q: string;
+  detected: UnifiedSearchDetected;
+  top: UnifiedSearchTop | null;
+  results: {
+    cfr: UnifiedCfrHit | null;
+    federalRegister: { count: number; results: FrSearchResult[]; description?: string };
+    regulations: { data: RegSearchResult[] };
+  };
+}
+
+export function searchUnified(
   q: string,
   signal?: AbortSignal,
-): Promise<RegSearchResponse> {
-  return api<RegSearchResponse>(
-    `/external/regulations/documents?q=${encodeURIComponent(q)}&page_size=10`,
+  limit: number = 10,
+): Promise<UnifiedSearchResponse> {
+  return api<UnifiedSearchResponse>(
+    `/external/search?q=${encodeURIComponent(q)}&limit=${limit}`,
     { signal },
   );
 }
