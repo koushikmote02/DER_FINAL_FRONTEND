@@ -110,12 +110,15 @@ export function Marginalia({
   const log = useReviewLog();
   const { citations, notes, counts } = log;
 
-  const [files, setFiles] = useState<ReadonlyArray<ReviewFile>>(hydratedFiles);
+  // Read files directly from the hook so we never resync local state from
+  // hydratedFiles on unrelated re-renders (zoom, etc.) — that was clobbering
+  // the user's chosen activeFileId back to the project's first file.
+  const files: ReadonlyArray<ReviewFile> = hydratedFiles;
   const [activeFileId, setActiveFileId] = useState<string>(hydratedActive);
+  // Adopt hydratedActive only when the user hasn't selected anything yet.
   useEffect(() => {
-    setFiles(hydratedFiles);
-    setActiveFileId(hydratedActive);
-  }, [hydratedFiles, hydratedActive]);
+    setActiveFileId((cur) => cur || hydratedActive);
+  }, [hydratedActive]);
 
   const [zoom, setZoom] = useState(1);
   const [draftNote, setDraftNote] = useState<DraftNote | null>(null);
