@@ -6,6 +6,8 @@ import type { ThemeTokens } from '@shared/index';
 import {
   acPdfUrl,
   searchUnified,
+  type AttachRegulationInput,
+  type AttachRegulationKind,
   type UnifiedSearchResponse,
 } from '../api';
 import type { AttachedRef, UserRegulation } from '../types';
@@ -42,8 +44,12 @@ interface Props {
   /** Force exact width (overrides internal drag state). Use to lock the
    *  drawer to a percentage of the viewport (e.g. 40%). */
   forceWidth?: number;
-  /** Append an external regulation (e.g. fetched AC) to the regulation list. */
-  onLoadExternal?: (reg: UserRegulation) => void;
+  /** Attach a search top-hit to the project. Parent (Marginalia) refetches
+   *  the project regulation list on success so a new tab appears. */
+  onAttachReg?: (input: AttachRegulationInput) => Promise<UserRegulation | null>;
+  /** Detach an attached regulation from the project. Parent removes the
+   *  reg from `regulations` on success so the tab disappears. */
+  onDetachReg?: (regulationId: string) => Promise<void>;
 }
 
 interface RefSelection {
@@ -64,7 +70,8 @@ export function CitationDrawer({
   maxWidth = 900,
   alwaysExpanded = false,
   forceWidth,
-  onLoadExternal,
+  onAttachReg,
+  onDetachReg,
 }: Props): JSX.Element {
   const [activeId, setActiveId] = useState<string | null>(regulations[0]?.id ?? null);
   const [refSelection, setRefSelection] = useState<RefSelection | null>(null);
@@ -79,6 +86,67 @@ export function CitationDrawer({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [results, setResults] = useState<UnifiedSearchResponse | null>(null);
 
+  const [attaching, setAttaching] = useState(false);
+  const [detachingId, setDetachingId] = useState<string | null>(null);
+
+  /** Map the unified-search detected/kind values to the attach endpoint's
+   *  `kind` enum. Returns null when there's nothing to attach (eCFR HTML,
+   *  fulltext, empty). */
+  const toAttachKind = (
+    top: UnifiedSearchResponse['top'],
+    detected: UnifiedSearchResponse['detected'],
+  ): AttachRegulationKind | null => {
+    if (!top) return null;
+    if (top.kind === 'ac' || detected === 'ac-number') return 'ac';
+    if (top.kind === 'faa-form' || detected === 'faa-form') return 'faa-form';
+    if (top.kind === 'fr-doc' || detected === 'fr-doc-number') return 'fr-doc';
+    if (detected === 'regulations-doc-id') return 'regulations-doc';
+    if (detected === 'cfr-section') return 'cfr-section';
+    if (detected === 'cfr-part') return 'cfr-part';
+    return null;
+  };
+
+  /** Attach a top hit to the project. Parent appends the returned reg to
+   *  the tabs list. Returns true when something was attached. */
+  const attachFromTop = async (
+    top: NonNullable<UnifiedSearchResponse['top']>,
+    detected: UnifiedSearchResponse['detected'],
+  ): Promise<boolean> => {
+    if (!onAttachReg) return false;
+    const kind = toAttachKind(top, detected);
+    if (!kind) return false;
+    setAttaching(true);
+    try {
+      const reg = await onAttachReg({
+        kind,
+        identifier: top.label,
+        title: top.label,
+        sourceUrl: top.htmlUrl ?? top.url,
+      });
+      if (reg) {
+        setActiveId(reg.id);
+        return true;
+      }
+      return false;
+    } catch (err) {
+      setSearchError(err instanceof Error ? err.message : 'Attach failed');
+      return false;
+    } finally {
+      setAttaching(false);
+    }
+  };
+
+  /** Manual attach from the results-dropdown banner. Used when auto-attach
+   *  didn't fire (e.g. backend returned no top, or onAttachReg wasn't ready). */
+  const attachTop = async (): Promise<void> => {
+    if (!results || !results.top || attaching) return;
+    const ok = await attachFromTop(results.top, results.detected);
+    if (ok) {
+      setResults(null);
+      setQuery('');
+    }
+  };
+
   const runSearch = async (raw: string): Promise<void> => {
     const q = raw.trim();
     if (!q || searching) return;
@@ -87,19 +155,15 @@ export function CitationDrawer({
     setResults(null);
     try {
       const data = await searchUnified(q, undefined, 10);
-      // AC hits → load PDF directly as a regulation tab (keeps existing flow).
-      if (
-        data.detected === 'ac-number' &&
-        data.top &&
-        (data.top.kind === 'ac' || /\/forms\/find/.test(data.top.url))
-      ) {
-        const ac = data.top.label;
-        const url = acPdfUrl(ac, getToken());
-        const reg: UserRegulation = { id: `ac-${ac}`, name: ac, url };
-        onLoadExternal?.(reg);
-        setActiveId(reg.id);
-        setQuery('');
-        return;
+      // Auto-attach when the backend resolved an attachable top hit. No
+      // click needed — search → see PDF. Backend dedupes so re-searching
+      // the same form doesn't create dupes.
+      if (data.top && toAttachKind(data.top, data.detected)) {
+        const ok = await attachFromTop(data.top, data.detected);
+        if (ok) {
+          setQuery('');
+          return;
+        }
       }
       setResults(data);
     } catch (err) {
@@ -119,8 +183,12 @@ export function CitationDrawer({
 
   const expanded = alwaysExpanded || open || hoverPeek;
 
+  // Pick a default once the regulation list hydrates. Don't snap an already-
+  // chosen activeId back to the first reg — when a search loads an external
+  // PDF the parent's `setExtraRegs` is one tick behind our local `setActiveId`,
+  // and snapping here would race-erase the new selection.
   useEffect(() => {
-    if (regulations.length && !regulations.find((r) => r.id === activeId)) {
+    if (regulations.length && !activeId) {
       setActiveId(regulations[0]!.id);
     }
   }, [regulations, activeId]);
@@ -440,46 +508,80 @@ export function CitationDrawer({
                           No matches
                         </div>
                       )}
-                    {results && results.top && (
-                      <a
-                        href={results.top.htmlUrl ?? results.top.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        style={{
-                          display: 'block',
-                          padding: '12px 16px',
-                          textDecoration: 'none',
-                          color: T.ink,
-                          borderBottom: `1px solid ${T.rule}`,
-                          background: T.dark
-                            ? 'oklch(0.26 0.06 255)'
-                            : 'oklch(0.96 0.05 255)',
-                        }}
-                      >
+                    {results && results.top && (() => {
+                      const attachable = toAttachKind(results.top, results.detected) !== null;
+                      return (
                         <div
                           style={{
-                            fontFamily: T.mono,
-                            fontSize: 8,
-                            letterSpacing: '.22em',
-                            color: T.muted,
-                            textTransform: 'uppercase',
-                            marginBottom: 4,
-                          }}
-                        >
-                          Top match · {results.top.kind} · {results.detected}
-                        </div>
-                        <div
-                          style={{
-                            fontFamily: T.serif,
-                            fontSize: 14,
-                            lineHeight: 1.35,
+                            padding: '12px 16px',
                             color: T.ink,
+                            borderBottom: `1px solid ${T.rule}`,
+                            background: T.dark
+                              ? 'oklch(0.26 0.06 255)'
+                              : 'oklch(0.96 0.05 255)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 12,
                           }}
                         >
-                          {results.top.label}
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div
+                              style={{
+                                fontFamily: T.mono,
+                                fontSize: 8,
+                                letterSpacing: '.22em',
+                                color: T.muted,
+                                textTransform: 'uppercase',
+                                marginBottom: 4,
+                              }}
+                            >
+                              Top match · {results.top.kind} · {results.detected}
+                            </div>
+                            <a
+                              href={results.top.htmlUrl ?? results.top.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{
+                                fontFamily: T.serif,
+                                fontSize: 14,
+                                lineHeight: 1.35,
+                                color: T.ink,
+                                textDecoration: 'none',
+                                display: 'block',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {results.top.label}
+                            </a>
+                          </div>
+                          {attachable && onAttachReg && (
+                            <button
+                              onClick={() => void attachTop()}
+                              disabled={attaching}
+                              style={{
+                                flexShrink: 0,
+                                border: 0,
+                                background: T.ink,
+                                color: T.bg,
+                                padding: '6px 12px',
+                                borderRadius: 999,
+                                fontFamily: T.mono,
+                                fontSize: 10,
+                                fontWeight: 600,
+                                letterSpacing: '.08em',
+                                textTransform: 'uppercase',
+                                cursor: attaching ? 'wait' : 'pointer',
+                                opacity: attaching ? 0.6 : 1,
+                              }}
+                            >
+                              {attaching ? 'Adding…' : '+ Add to project'}
+                            </button>
+                          )}
                         </div>
-                      </a>
-                    )}
+                      );
+                    })()}
                     {results && results.results.cfr && (
                       <div>
                         <div
@@ -679,9 +781,12 @@ export function CitationDrawer({
                 {regulations.map((r) => {
                   const isActive = r.id === activeId;
                   const shortName = r.name.replace(/\.\w+$/, '');
+                  const detaching = detachingId === r.id;
                   return (
-                    <button
+                    <div
                       key={r.id}
+                      role="tab"
+                      aria-selected={isActive}
                       onClick={() => setActiveId(r.id)}
                       style={{
                         border: `1px solid ${T.rule}`,
@@ -690,7 +795,7 @@ export function CitationDrawer({
                           : `1px solid ${T.rule}`,
                         background: isActive ? T.surface : 'transparent',
                         cursor: 'pointer',
-                        padding: '5px 12px',
+                        padding: '5px 6px 5px 12px',
                         marginBottom: -1,
                         borderRadius: '6px 6px 0 0',
                         fontFamily: T.mono,
@@ -703,6 +808,7 @@ export function CitationDrawer({
                         display: 'inline-flex',
                         alignItems: 'center',
                         gap: 8,
+                        opacity: detaching ? 0.5 : 1,
                       }}
                     >
                       <span
@@ -713,8 +819,54 @@ export function CitationDrawer({
                           background: isActive ? T.accent : T.rule,
                         }}
                       />
-                      {shortName.length > 26 ? `${shortName.slice(0, 26)}…` : shortName}
-                    </button>
+                      <span>
+                        {shortName.length > 26 ? `${shortName.slice(0, 26)}…` : shortName}
+                      </span>
+                      {onDetachReg && (
+                        <button
+                          type="button"
+                          aria-label={`Close ${shortName}`}
+                          title="Close"
+                          disabled={detaching}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void (async () => {
+                              if (detachingId) return;
+                              setDetachingId(r.id);
+                              try {
+                                await onDetachReg(r.id);
+                              } finally {
+                                setDetachingId(null);
+                              }
+                            })();
+                          }}
+                          style={{
+                            border: 0,
+                            background: 'transparent',
+                            color: T.muted,
+                            cursor: detaching ? 'wait' : 'pointer',
+                            fontFamily: T.mono,
+                            fontSize: 12,
+                            lineHeight: 1,
+                            padding: '2px 4px',
+                            borderRadius: 4,
+                            opacity: 0.6,
+                          }}
+                          onMouseEnter={(ev) => {
+                            ev.currentTarget.style.opacity = '1';
+                            ev.currentTarget.style.background = T.dark
+                              ? 'oklch(0.30 0.005 250)'
+                              : 'oklch(0.92 0.005 80)';
+                          }}
+                          onMouseLeave={(ev) => {
+                            ev.currentTarget.style.opacity = '0.6';
+                            ev.currentTarget.style.background = 'transparent';
+                          }}
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
                 <button
@@ -781,6 +933,34 @@ export function CitationDrawer({
               >
                 {active && (() => {
                   const pdfW = Math.max(420, Math.min(width - 44, 820));
+                  // Workaround: backend's `/api/regulations/<id>/file` currently
+                  // 500s for AC-cached PDFs. Route ACs through the working
+                  // `/api/forms/find?ac=<code>` proxy until the backend is
+                  // fixed. Uploaded regs (no `source`) keep their `url` as-is —
+                  // the `/file` endpoint only breaks for AC-cached entries.
+                  //
+                  // Backend currently labels AC-cached regs as `faa-catalog`
+                  // (the catalog the URL was resolved against) rather than the
+                  // documented `ac` source value. Treat both labels the same
+                  // until the backend aligns with the spec.
+                  const resolveUrl = (reg: UserRegulation): string => {
+                    // Compare via `string` so unknown backend labels (e.g.
+                    // `faa-catalog`, not in the typed source enum) don't trip
+                    // TS's union-narrowing on the false branch.
+                    const src = reg.source as string | undefined;
+                    if (src === 'ac' || src === 'faa-catalog') {
+                      return acPdfUrl(reg.code ?? reg.name, getToken());
+                    }
+                    return reg.url;
+                  };
+                  const isPdfSource = (s?: string): boolean =>
+                    s === 'ac' ||
+                    s === 'faa-catalog' || // backend's actual label for cached ACs
+                    s === 'faa-form' ||
+                    s === 'fr-doc' ||
+                    s === 'upload' ||
+                    !s;
+                  const renderPdf = isPdfSource(active.source);
                   return (
                     <div
                       style={{
@@ -792,16 +972,69 @@ export function CitationDrawer({
                         border: `1px solid ${T.rule}`,
                       }}
                     >
-                      <PdfCanvas
-                        key={active.id}
-                        url={active.url}
-                        width={pdfW}
-                        T={T}
-                        onSelectionChange={(s) => setRefSelection(s ? { text: s.text } : null)}
-                        scrollToText={
-                          scrollToText && active.id === activeId ? scrollToText : null
-                        }
-                      />
+                      {renderPdf ? (
+                        <PdfCanvas
+                          key={active.id}
+                          url={resolveUrl(active)}
+                          width={pdfW}
+                          T={T}
+                          onSelectionChange={(s) =>
+                            setRefSelection(s ? { text: s.text } : null)
+                          }
+                          scrollToText={
+                            scrollToText && active.id === activeId ? scrollToText : null
+                          }
+                        />
+                      ) : (
+                        <div
+                          style={{
+                            background: T.surface,
+                            display: 'flex',
+                            flexDirection: 'column',
+                          }}
+                        >
+                          <div
+                            style={{
+                              padding: '8px 12px',
+                              borderBottom: `1px solid ${T.rule}`,
+                              fontFamily: T.mono,
+                              fontSize: 10,
+                              letterSpacing: '.08em',
+                              color: T.muted,
+                              textTransform: 'uppercase',
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                            }}
+                          >
+                            <span>{active.source} · embedded</span>
+                            <a
+                              href={active.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{
+                                color: T.accent,
+                                textDecoration: 'none',
+                                fontFamily: T.mono,
+                                fontSize: 10,
+                              }}
+                            >
+                              Open externally ↗
+                            </a>
+                          </div>
+                          <iframe
+                            key={active.id}
+                            src={active.url}
+                            title={active.name}
+                            style={{
+                              width: pdfW,
+                              height: 700,
+                              border: 0,
+                              background: T.bg,
+                            }}
+                          />
+                        </div>
+                      )}
                     </div>
                   );
                 })()}

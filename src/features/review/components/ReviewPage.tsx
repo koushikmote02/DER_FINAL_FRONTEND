@@ -16,8 +16,32 @@ const MIN_H = 900;
 
 function ReviewPageInner({ projectId }: { projectId: string | undefined }): JSX.Element {
   const T = reviewTokens(THEME);
-  const { projectName } = useActiveProject(projectId);
+  // Hydration lives here so it survives any remount of the Marginalia tree
+  // below us — the previous setup re-instantiated the hook inside Marginalia,
+  // which meant transient remounts (e.g. the `fits` ternary swap or layout
+  // churn from zoom) wiped the active-file selection back to the first file.
+  const {
+    files,
+    projectName,
+    activeFileId: hydratedActive,
+    loading: projectLoading,
+    error: projectError,
+  } = useActiveProject(projectId);
   const [showExport, setShowExport] = useState(false);
+
+  // Own the active-file selection here (above Marginalia) so it survives any
+  // remount of the workspace tree. Adopt the hydrated value once on hydrate;
+  // user clicks/tracker jumps override it via setter.
+  const [activeFileId, setActiveFileId] = useState<string>('');
+  useEffect(() => {
+    if (hydratedActive) {
+      setActiveFileId((cur) => cur || hydratedActive);
+    }
+  }, [hydratedActive]);
+  // Reset selection when the project changes — covers route navigation.
+  useEffect(() => {
+    setActiveFileId('');
+  }, [projectId]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   // Live size of the outer container. Take max of getBoundingClientRect and
@@ -97,11 +121,17 @@ function ReviewPageInner({ projectId }: { projectId: string | undefined }): JSX.
           // Workspace fills the entire container — no wrapper needed, so the
           // rails inside Marginalia sit flush at the viewport edges.
           <Marginalia
-            projectId={projectId}
             theme={THEME}
             onExport={() => setShowExport(true)}
             workspaceWidth={workspaceW}
             workspaceHeight={workspaceH}
+            projectId={projectId}
+            files={files}
+            projectName={projectName}
+            activeFileId={activeFileId}
+            onActiveFileChange={setActiveFileId}
+            projectLoading={projectLoading}
+            projectError={projectError}
           />
         ) : (
           // Smaller viewports: render the design minimum and scale down so the
@@ -125,11 +155,17 @@ function ReviewPageInner({ projectId }: { projectId: string | undefined }): JSX.
               }}
             >
               <Marginalia
-                projectId={projectId}
                 theme={THEME}
                 onExport={() => setShowExport(true)}
                 workspaceWidth={MIN_W}
                 workspaceHeight={MIN_H}
+                projectId={projectId}
+                files={files}
+                projectName={projectName}
+                activeFileId={activeFileId}
+                onActiveFileChange={setActiveFileId}
+                projectLoading={projectLoading}
+                projectError={projectError}
               />
             </div>
           </div>

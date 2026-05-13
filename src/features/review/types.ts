@@ -138,4 +138,18 @@ export interface UserRegulation {
   id: string;
   name: string;
   url: string;
+  /** Short identifier (e.g. "27-1B", "8130-9", "25.1309"). Optional for
+   *  backwards-compat with the older /regulations upload payload. */
+  code?: string;
+  /** Where the reg came from. */
+  source?: 'ac' | 'faa-form' | 'fr-doc' | 'cfr-section' | 'cfr-part' | 'regulations-doc' | 'upload';
+  /** Original source URL (FAA/govinfo/eCFR/etc.). */
+  sourceUrl?: string;
+  /** True when the backend has cached the PDF bytes locally and `url` points
+   *  at `/api/regulations/<id>/file`. */
+  cached?: boolean;
+  /** ISO timestamp of project attach. */
+  addedAt?: string;
+  /** Set to `true` on the response of the attach endpoint. */
+  attached?: boolean;
 }

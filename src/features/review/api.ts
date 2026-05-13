@@ -101,6 +101,54 @@ export function deleteRegulationApi(id: string): Promise<{ ok: boolean }> {
   return api<{ ok: boolean }>(`/regulations/${id}`, { method: 'DELETE' });
 }
 
+// ── Project-attached regulations ──────────────────────────────────────────────
+// Backend persists any search top hit (AC / FAA form / FR doc / eCFR section /
+// regulations.gov doc) into the global `regulations` catalog and links it to
+// the project via a junction row. The reference drawer's tab list is sourced
+// from `listProjectRegulations`.
+
+export type AttachRegulationKind =
+  | 'ac'
+  | 'faa-form'
+  | 'fr-doc'
+  | 'cfr-section'
+  | 'cfr-part'
+  | 'regulations-doc';
+
+export interface AttachRegulationInput {
+  kind: AttachRegulationKind;
+  /** AC number, form code, FR doc number, CFR citation, etc. */
+  identifier: string;
+  title?: string;
+  sourceUrl?: string;
+}
+
+export function attachProjectRegulation(
+  projectId: string,
+  input: AttachRegulationInput,
+): Promise<UserRegulation> {
+  return api<UserRegulation>(`/projects/${projectId}/regulations/attach`, {
+    method: 'POST',
+    json: input,
+  });
+}
+
+export function listProjectRegulations(
+  projectId: string,
+  signal?: AbortSignal,
+): Promise<UserRegulation[]> {
+  return api<UserRegulation[]>(`/projects/${projectId}/regulations`, { signal });
+}
+
+export function detachProjectRegulation(
+  projectId: string,
+  regulationId: string,
+): Promise<{ ok: boolean }> {
+  return api<{ ok: boolean }>(`/projects/${projectId}/regulations/${regulationId}`, {
+    method: 'DELETE',
+  });
+}
+
 // ── External search ────────────────────────────────────────────────────────────
 
 /** Backend-proxied AC PDF URL for direct PDF.js / embed consumption. */
@@ -131,22 +179,49 @@ export interface RegSearchResult {
   links: { self: string };
 }
 
-// ── Unified search (server detects intent + phrase-quotes for FR/Regs) ─────────
+// ── Unified search ────────────────────────────────────────────────────────────
+// Backend dispatches to AC find / FAA forms / FR doc / regulations.gov doc /
+// eCFR section/part / full-text and returns an enriched `top` with content
+// data ready to render (cache hits, direct PDF urls, abstracts, etc.).
 
 export type UnifiedSearchDetected =
   | 'cfr-section'
+  | 'cfr-part'
   | 'ac-number'
+  | 'faa-form'
   | 'fr-doc-number'
   | 'regulations-doc-id'
   | 'fulltext'
   | 'empty';
 
+/** Enriched top hit. Discriminated by `kind`; fields are best-effort optional
+ *  so the renderer can fall back gracefully. */
 export interface UnifiedSearchTop {
   kind: string;
   label: string;
   url: string;
+  /** Where to fetch the source PDF when not cached (e.g. FAA AC catalog page). */
   metaUrl?: string;
+  /** Public HTML landing page (Federal Register, regulations.gov, etc.). */
   htmlUrl?: string;
+  /** AC-specific: 'hit' when backend already cached the PDF; URL is the
+   *  proxied `/regulations/<id>/file`. 'miss' when only the source URL was
+   *  resolved and the user will hit the FAA host directly via `url`. */
+  cache?: 'hit' | 'miss';
+  /** FAA form-specific: false → backend couldn't resolve a direct PDF and
+   *  `catalogUrl` should be opened in a new tab instead. */
+  exists?: boolean;
+  catalogUrl?: string;
+  /** AC-specific extras the backend may surface alongside `url`. */
+  documentId?: number;
+  /** FR-doc extras. */
+  pdfUrl?: string;
+  publicationDate?: string;
+  abstract?: string;
+  /** regulations.gov doc extras. */
+  docType?: string;
+  subtype?: string;
+  postedDate?: string;
 }
 
 export interface UnifiedCfrHit {
@@ -176,7 +251,7 @@ export function searchUnified(
   limit: number = 10,
 ): Promise<UnifiedSearchResponse> {
   return api<UnifiedSearchResponse>(
-    `/external/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+    `/search?q=${encodeURIComponent(q)}&limit=${limit}`,
     { signal },
   );
 }

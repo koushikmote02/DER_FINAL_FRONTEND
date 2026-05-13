@@ -10,6 +10,11 @@ interface Props {
   T: ThemeTokens;
   containerRef: RefObject<HTMLDivElement>;
   onSelectionChange?: (sel: SelectionInfo | null) => void;
+  /** Fired after the document HTML has been written to the DOM. Marginalia
+   *  uses this to defer programmatic scroll-to-y until the viewer content is
+   *  in place, so scrollTop assertions don't lose to mammoth's late innerHTML
+   *  write (which would otherwise blow away an early scroll attempt). */
+  onReady?: () => void;
 }
 
 export function DocxViewer({
@@ -17,9 +22,17 @@ export function DocxViewer({
   T,
   containerRef,
   onSelectionChange,
+  onReady,
 }: Props): JSX.Element {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+
+  // Hold onReady in a ref so the loader effect (keyed on url) doesn't re-run
+  // when the parent re-renders with a new callback identity.
+  const onReadyRef = useRef(onReady);
+  useEffect(() => {
+    onReadyRef.current = onReady;
+  }, [onReady]);
 
   useEffect(() => {
     let cancelled = false;
@@ -39,10 +52,18 @@ export function DocxViewer({
         if (cancelled) return;
         if (hostRef.current) hostRef.current.innerHTML = result.value || '';
         setStatus('ready');
+        // Signal completion AFTER the innerHTML write so any pending
+        // scroll-to-y in Marginalia happens against the final layout.
+        onReadyRef.current?.();
       } catch (err) {
+        // Aborts during unmount (StrictMode double-invoke, fast file swaps)
+        // are expected and not user-visible failures.
+        if (cancelled || (err instanceof DOMException && err.name === 'AbortError')) {
+          return;
+        }
         // eslint-disable-next-line no-console
         console.error('DOCX render failed', err);
-        if (!cancelled) setStatus('error');
+        setStatus('error');
       }
     })();
     return (): void => {

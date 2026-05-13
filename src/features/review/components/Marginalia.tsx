@@ -8,9 +8,14 @@ import {
   unionSelectionRect,
 } from '@shared/index';
 
-import { listRegulations, uploadRegulation } from '../api';
+import {
+  attachProjectRegulation,
+  detachProjectRegulation,
+  listProjectRegulations,
+  uploadRegulation,
+  type AttachRegulationInput,
+} from '../api';
 import { DECISION_BAND, REVIEW_STATUS } from '../constants';
-import { useActiveProject } from '../hooks/useActiveProject';
 import { useReviewLog } from '../state/ReviewLog';
 import type {
   AttachedRef,
@@ -29,7 +34,6 @@ import { PdfCanvas } from './PdfCanvas';
 import { TrackerPanel } from './TrackerPanel';
 
 interface Props {
-  projectId: string | undefined;
   theme?: Theme;
   onExport?: () => void;
   /** Workspace dimensions in CSS px. Defaults to the design minimum so the
@@ -37,6 +41,17 @@ interface Props {
    *  viewport size so rails sit flush to the screen edges. */
   workspaceWidth?: number;
   workspaceHeight?: number;
+  /** Project hydration is owned by ReviewPage. Hoisting these props above
+   *  this component means they survive any remount of the workspace tree
+   *  (e.g. the `fits` ternary swap or transient layout churn from zoom)
+   *  without losing the user's active-file selection or re-fetching. */
+  projectId: string | undefined;
+  files: ReadonlyArray<ReviewFile>;
+  projectName: string | null;
+  activeFileId: string;
+  onActiveFileChange: (id: string) => void;
+  projectLoading: boolean;
+  projectError: Error | null;
 }
 
 interface RequestedReg {
@@ -55,7 +70,6 @@ const NOTE_GUTTER = 12;
 const NOTE_WIDTH = 220;
 const FRAME_RIGHT_PAD = 12;
 const FRAME_WIDTH_FULL = PDF_WIDTH + NOTE_GUTTER + NOTE_WIDTH + FRAME_RIGHT_PAD;
-const FRAME_WIDTH_NARROW = PDF_WIDTH + FRAME_RIGHT_PAD;
 
 const FILE_RAIL_OPEN_W = 240;
 const FILE_RAIL_CLOSED_W = 32;
@@ -93,32 +107,26 @@ function iconBtn(T: ThemeTokens): React.CSSProperties {
  * pushes CitationDrawer leftward when open.
  */
 export function Marginalia({
-  projectId,
   theme = 'light',
   onExport,
   workspaceWidth = 1440,
+  projectId,
+  files,
+  projectName,
+  activeFileId,
+  onActiveFileChange,
+  projectLoading,
+  projectError,
 }: Props): JSX.Element {
   const T = reviewTokens(theme);
-  const {
-    files: hydratedFiles,
-    projectName,
-    activeFileId: hydratedActive,
-    loading: projectLoading,
-    error: projectError,
-  } = useActiveProject(projectId);
 
   const log = useReviewLog();
   const { citations, notes, counts } = log;
 
-  // Read files directly from the hook so we never resync local state from
-  // hydratedFiles on unrelated re-renders (zoom, etc.) — that was clobbering
-  // the user's chosen activeFileId back to the project's first file.
-  const files: ReadonlyArray<ReviewFile> = hydratedFiles;
-  const [activeFileId, setActiveFileId] = useState<string>(hydratedActive);
-  // Adopt hydratedActive only when the user hasn't selected anything yet.
-  useEffect(() => {
-    setActiveFileId((cur) => cur || hydratedActive);
-  }, [hydratedActive]);
+  // Project hydration is owned by ReviewPage and passed in via props so the
+  // active selection survives any remount of this component without us
+  // re-fetching the project detail or snapping back to the first file.
+  const setActiveFileId = onActiveFileChange;
 
   const [zoom, setZoom] = useState(1);
   const [draftNote, setDraftNote] = useState<DraftNote | null>(null);
@@ -141,10 +149,15 @@ export function Marginalia({
   const setDrawerWidth = (w: number): void => setDrawerOverride(w);
   const [extraRegs, setExtraRegs] = useState<UserRegulation[]>([]);
 
-  // Hydrate user's regulation library on mount.
+  // Hydrate the project's attached regulation list. Re-fetches on projectId
+  // change (route nav). Tabs in the citation drawer mirror this state.
   useEffect(() => {
+    if (!projectId) {
+      setExtraRegs([]);
+      return;
+    }
     const ctrl = new AbortController();
-    listRegulations(ctrl.signal)
+    listProjectRegulations(projectId, ctrl.signal)
       .then((regs) => {
         if (!ctrl.signal.aborted) setExtraRegs(regs);
       })
@@ -152,19 +165,54 @@ export function Marginalia({
         // ignore — drawer just shows empty library
       });
     return () => ctrl.abort();
-  }, []);
+  }, [projectId]);
+
+  const attachReg = useCallback(
+    async (input: AttachRegulationInput): Promise<UserRegulation | null> => {
+      if (!projectId) return null;
+      const reg = await attachProjectRegulation(projectId, input);
+      setExtraRegs((prev) => {
+        const idx = prev.findIndex((r) => r.id === reg.id);
+        if (idx >= 0) {
+          const next = prev.slice();
+          next[idx] = reg;
+          return next;
+        }
+        return [...prev, reg];
+      });
+      return reg;
+    },
+    [projectId],
+  );
+
+  const detachReg = useCallback(
+    async (regulationId: string): Promise<void> => {
+      if (!projectId) return;
+      await detachProjectRegulation(projectId, regulationId);
+      setExtraRegs((prev) => prev.filter((r) => r.id !== regulationId));
+    },
+    [projectId],
+  );
+
   const [pending, setPending] = useState<PendingSelection | null>(null);
   const [requestedReg, setRequestedReg] = useState<RequestedReg | null>(null);
   const [scrollTarget, setScrollTarget] = useState<ScrollTarget | null>(null);
+  // Tracks which file the in-DOM viewer has finished rendering for. Reset to
+  // null on activeFileId change so any pending scrollTarget waits for the new
+  // viewer's onReady before asserting scrollTop — prevents stale-scrollHeight
+  // races where the previous file's content briefly satisfies the "tall
+  // enough" check before being torn down.
+  const [viewerReadyFor, setViewerReadyFor] = useState<string | null>(null);
 
   const file = files.find((f) => f.id === activeFileId);
   const activeFileName = file?.name ?? 'Untitled';
 
-  // Drop the notes column from canvas when tracker is open — notes are
-  // visible in the TrackerPanel anyway. Frees ~232px for main PDF without
-  // forcing horizontal scroll on narrow viewports.
-  const showNotesColumn = !trackerOpen;
-  const FRAME_WIDTH = showNotesColumn ? FRAME_WIDTH_FULL : FRAME_WIDTH_NARROW;
+  // Notes always render inline at the highlight's sourceY in the PDF frame's
+  // right margin. Tracker shows them too, but the inline column is what the
+  // tracker-jump scrolls into view. Frame stays at FULL width regardless of
+  // tracker state — when tracker is open the canvas may need a small
+  // horizontal scroll, which is preferable to the note disappearing.
+  const FRAME_WIDTH = FRAME_WIDTH_FULL;
 
   // 3-way share: rail + canvas + drawer + tracker = workspace.
   // canvas + drawer split (workspace - rail - tracker) equally so citation PDF
@@ -183,48 +231,45 @@ export function Marginalia({
 
   const pdfFrameRef = useRef<HTMLDivElement | null>(null);
 
-  // Scroll PDF frame to a target sourceY when tracker entry is selected.
-  // Polls because viewers (PdfCanvas / DocxViewer) render content
-  // asynchronously after file change; once content is tall enough we set
-  // scrollTop directly (smooth scroll can lose to DOM mutations) and re-assert
-  // it across a few rAFs so late innerHTML writes can't reset us back to 0.
+  // Scroll PDF frame to a target sourceY when a tracker entry is selected.
+  // Gated on the viewer's onReady callback for the CURRENT activeFileId so we
+  // don't race against a viewer reload — the previous file's scrollHeight (or
+  // its absolutely-positioned overlays) could otherwise briefly satisfy a
+  // "tall enough" check and let us assert scrollTop into content that's
+  // about to be torn down. Re-asserts across a few rAFs to defeat any late
+  // DOM mutations (e.g. PDF.js text-layer renders, mammoth's innerHTML write).
   useEffect(() => {
     if (!scrollTarget) return;
+    if (!activeFileId) return;
+    if (viewerReadyFor !== activeFileId) return;
+    const frame = pdfFrameRef.current;
+    if (!frame) return;
     let cancelled = false;
-    let attempts = 0;
-    const maxAttempts = 80;
     const targetTop = Math.max(0, scrollTarget.sourceY - 80);
-
-    const assertScroll = (frame: HTMLDivElement, repeats: number): void => {
+    let repeats = 8;
+    const assert = (): void => {
       if (cancelled) return;
-      frame.scrollTop = targetTop;
-      if (repeats > 0) {
-        requestAnimationFrame(() => assertScroll(frame, repeats - 1));
-      }
+      const f = pdfFrameRef.current;
+      if (f) f.scrollTop = targetTop;
+      if (repeats-- > 0) requestAnimationFrame(assert);
     };
-
-    const tick = (): void => {
-      if (cancelled) return;
-      const frame = pdfFrameRef.current;
-      if (frame && frame.scrollHeight > targetTop + 40) {
-        // Re-assert scrollTop across ~6 frames (~100ms) to defeat any
-        // post-mutation reset from the doc viewer.
-        assertScroll(frame, 6);
-        return;
-      }
-      if (attempts++ < maxAttempts) window.setTimeout(tick, 120);
-    };
-    tick();
+    // Set once synchronously and once on the next paint so the assertion
+    // lands both before and after any final layout reflow from the viewer.
+    frame.scrollTop = targetTop;
+    requestAnimationFrame(assert);
     return () => {
       cancelled = true;
     };
-  }, [scrollTarget]);
+  }, [scrollTarget, viewerReadyFor, activeFileId]);
 
   useEffect(() => {
     setPending(null);
     setMainSelection(null);
     setOpenPinId(null);
     setDrawerOpen(false);
+    // Invalidate the viewer-ready signal so any pending scrollTarget waits
+    // for the new file's viewer to fire onReady before asserting scrollTop.
+    setViewerReadyFor(null);
   }, [activeFileId]);
 
   useEffect(() => {
@@ -758,15 +803,21 @@ export function Marginalia({
                   width={PDF_WIDTH}
                   T={T}
                   onSelectionChange={handleMainSelection}
+                  onReady={() => setViewerReadyFor(file.id)}
                 />
               ) : file?.kind === 'image' ? (
-                <ImageViewer url={file.url} name={file.name} />
+                <ImageViewer
+                  url={file.url}
+                  name={file.name}
+                  onReady={() => setViewerReadyFor(file.id)}
+                />
               ) : file?.kind === 'docx' ? (
                 <DocxViewer
                   url={file.url}
                   T={T}
                   containerRef={pdfFrameRef}
                   onSelectionChange={handleMainSelection}
+                  onReady={() => setViewerReadyFor(file.id)}
                 />
               ) : (
                 <div
@@ -1099,8 +1150,7 @@ export function Marginalia({
                 );
               })}
 
-              {showNotesColumn &&
-                fileNotes.map((n) => (
+              {fileNotes.map((n) => (
                   <div
                     key={n.id}
                     onClick={(e) => e.stopPropagation()}
@@ -1177,7 +1227,7 @@ export function Marginalia({
                   </div>
                 ))}
 
-              {showNotesColumn && draftIsForActive && draftNote && (
+              {draftIsForActive && draftNote && (
                 <div
                   onClick={(e) => e.stopPropagation()}
                   style={{
@@ -1295,11 +1345,8 @@ export function Marginalia({
               setExtraRegs((prev) => [...prev, reg]);
               return reg;
             }}
-            onLoadExternal={(reg) =>
-              setExtraRegs((prev) =>
-                prev.find((r) => r.id === reg.id) ? prev : [...prev, reg],
-              )
-            }
+            onAttachReg={attachReg}
+            onDetachReg={detachReg}
             onWidthChange={setDrawerWidth}
             requestedReg={requestedReg}
             forceWidth={drawerCss}

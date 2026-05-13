@@ -16,6 +16,11 @@ interface Props {
   T: ThemeTokens;
   onSelectionChange?: (sel: SelectionInfo | null) => void;
   scrollToText?: ScrollToText | null;
+  /** Fired once the full document has rendered. Marginalia uses this to defer
+   *  programmatic scroll-to-y until the viewer content is in the DOM, so
+   *  scrollTop assertions don't race against page-streaming or a stale
+   *  scrollHeight reading from a previous file. */
+  onReady?: () => void;
 }
 
 /**
@@ -30,9 +35,17 @@ export function PdfCanvas({
   T,
   onSelectionChange,
   scrollToText,
+  onReady,
 }: Props): JSX.Element {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+
+  // Keep a ref to onReady so the render effect (which depends only on url/width)
+  // doesn't re-run when the parent passes a new callback identity.
+  const onReadyRef = useRef(onReady);
+  useEffect(() => {
+    onReadyRef.current = onReady;
+  }, [onReady]);
 
   useEffect(() => {
     let cancelled = false;
@@ -104,7 +117,14 @@ export function PdfCanvas({
             textDivs: [],
           }).promise;
         }
-        if (!cancelled) setStatus('ready');
+        if (!cancelled) {
+          setStatus('ready');
+          // Signal completion AFTER all pages have rendered so consumers
+          // (Marginalia's scroll-to-y polling) can rely on a stable, final
+          // scrollHeight rather than catching a stale reading from a
+          // previously-active file.
+          onReadyRef.current?.();
+        }
       } catch (err) {
         // eslint-disable-next-line no-console
         console.error('PDF render failed', err);

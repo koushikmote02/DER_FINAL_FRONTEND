@@ -1,19 +1,30 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { getToken } from '@shared/lib/api';
 
 interface Props {
   url: string;
   name: string;
+  /** Fired after the image element is mounted (and the blob URL is set), so
+   *  consumers can gate programmatic scrolling on the viewer being in the
+   *  DOM. */
+  onReady?: () => void;
 }
 
 /**
  * Fetches the image with the bearer token, then renders via blob URL — `<img>`
  * elements can't carry an `Authorization` header on the wire.
  */
-export function ImageViewer({ url, name }: Props): JSX.Element {
+export function ImageViewer({ url, name, onReady }: Props): JSX.Element {
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // Avoid re-firing the loader effect when the parent passes a new onReady
+  // callback identity.
+  const onReadyRef = useRef(onReady);
+  useEffect(() => {
+    onReadyRef.current = onReady;
+  }, [onReady]);
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -34,6 +45,7 @@ export function ImageViewer({ url, name }: Props): JSX.Element {
         if (ctrl.signal.aborted) return;
         createdUrl = URL.createObjectURL(blob);
         setBlobUrl(createdUrl);
+        onReadyRef.current?.();
       })
       .catch((err: unknown) => {
         if (ctrl.signal.aborted) return;
