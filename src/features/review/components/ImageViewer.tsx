@@ -61,19 +61,23 @@ export function ImageViewer({ url, name, onReady }: Props): JSX.Element {
   return (
     <div
       style={{
-        width: 612,
+        // Fill the frame; cap at the 612 design width so the image stays
+        // centered when the frame is wider (e.g. notes-column mode).
+        width: '100%',
+        maxWidth: 612,
         padding: 24,
         background: 'white',
         display: 'flex',
         justifyContent: 'center',
         minHeight: 200,
+        boxSizing: 'border-box',
       }}
     >
       {blobUrl && (
         <img
           src={blobUrl}
           alt={name}
-          style={{ maxWidth: '100%', maxHeight: 720, display: 'block', objectFit: 'contain' }}
+          style={{ maxWidth: '100%', height: 'auto', maxHeight: 720, display: 'block', objectFit: 'contain' }}
         />
       )}
       {!blobUrl && !error && (

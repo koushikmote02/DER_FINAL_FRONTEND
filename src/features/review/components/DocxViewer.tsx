@@ -107,19 +107,32 @@ export function DocxViewer({
   return (
     <div
       style={{
-        width: 612,
+        // Fill the frame from Marginalia (which sizes itself based on the
+        // canvas slot); max-width caps stretching when the frame is wider than
+        // the 612px design width, e.g. when notes-column mode keeps PDF at 612.
+        width: '100%',
+        maxWidth: 612,
         background: 'white',
         padding: '52px 64px',
         fontFamily: T.serif,
         fontSize: 13.5,
         lineHeight: 1.6,
         color: '#222',
+        boxSizing: 'border-box',
       }}
     >
       <div
         ref={hostRef}
         className="docx-content"
-        style={{ userSelect: 'text', cursor: 'text' }}
+        // maxWidth:100% + overflow-x:auto keeps Word's hard-coded table widths
+        // from spilling out of the canvas slot — overflow scrolls INSIDE the
+        // viewer rather than ballooning the frame.
+        style={{
+          userSelect: 'text',
+          cursor: 'text',
+          maxWidth: '100%',
+          overflowX: 'auto',
+        }}
       />
       {status !== 'ready' && (
         <div

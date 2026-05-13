@@ -65,23 +65,26 @@ interface ScrollTarget {
   nonce: number;
 }
 
-const PDF_WIDTH = 612;
+const PDF_DESIGN_WIDTH = 612;
+const PDF_MIN_WIDTH = 420;
 const NOTE_GUTTER = 12;
 const NOTE_WIDTH = 220;
-const FRAME_RIGHT_PAD = 12;
-const FRAME_WIDTH_FULL = PDF_WIDTH + NOTE_GUTTER + NOTE_WIDTH + FRAME_RIGHT_PAD;
+// Single-side breathing room between the canvas slot edge and the PDF frame.
+// Kept small (8px) so notes column survives at 1440 viewport, tracker off
+// (canvas=864 → canvasInner=856 ≥ 844-wide PDF+notes spread).
+const FRAME_PAD = 8;
 
-const FILE_RAIL_OPEN_W = 240;
-const FILE_RAIL_CLOSED_W = 32;
+const MENU_PANEL_W = 280;
 
 /**
- * Workspace fills the viewport edge-to-edge. PDF column and reference drawer
- * split the remaining space equally so the citation PDF renders at the same
- * width as the main PDF. User can drag the drawer divider to override.
+ * Workspace columns are strictly ratio-driven so the layout stays stable
+ * across viewport sizes:
+ *   tracker off → canvas 60% : drawer 40%
+ *   tracker on  → canvas 40% : drawer 40% : tracker 20%
  */
-const TRACKER_RATIO = 0.18;
-const TRACKER_MIN = 300;
-const DRAWER_MIN = 340;
+const TRACKER_RATIO = 0.20;
+const DRAWER_RATIO_TRACKER_ON = 0.40;
+const DRAWER_RATIO_TRACKER_OFF = 0.40;
 
 function iconBtn(T: ThemeTokens): React.CSSProperties {
   return {
@@ -132,10 +135,9 @@ export function Marginalia({
   const [draftNote, setDraftNote] = useState<DraftNote | null>(null);
   const [trackerOpen, setTrackerOpen] = useState(false);
 
-  const [fileRailHover, setFileRailHover] = useState(false);
-  const [fileRailPinned, setFileRailPinned] = useState(false);
-  const fileRailExpanded = fileRailHover || fileRailPinned;
-  const fileRailW = fileRailExpanded ? FILE_RAIL_OPEN_W : FILE_RAIL_CLOSED_W;
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuPanelRef = useRef<HTMLDivElement | null>(null);
+  const menuButtonRef = useRef<HTMLButtonElement | null>(null);
 
   const [mainSelection, setMainSelection] = useState<SelectionInfo | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -143,10 +145,10 @@ export function Marginalia({
     null,
   );
   const [openPinId, setOpenPinId] = useState<string | null>(null);
-  // Drawer width: starts as a percentage of the workspace, but the user can
-  // drag the resize handle to override it. `null` means "follow the ratio".
-  const [drawerOverride, setDrawerOverride] = useState<number | null>(null);
-  const setDrawerWidth = (w: number): void => setDrawerOverride(w);
+  // Tracks which note pin's popover is open when notes are rendered as
+  // overlay pins (narrow canvas mode — !showNotesColumn). Independent from
+  // openPinId so a citation popover and a note popover can't both be open.
+  const [openNoteId, setOpenNoteId] = useState<string | null>(null);
   const [extraRegs, setExtraRegs] = useState<UserRegulation[]>([]);
 
   // Hydrate the project's attached regulation list. Re-fetches on projectId
@@ -207,65 +209,129 @@ export function Marginalia({
   const file = files.find((f) => f.id === activeFileId);
   const activeFileName = file?.name ?? 'Untitled';
 
-  // Notes always render inline at the highlight's sourceY in the PDF frame's
-  // right margin. Tracker shows them too, but the inline column is what the
-  // tracker-jump scrolls into view. Frame stays at FULL width regardless of
-  // tracker state — when tracker is open the canvas may need a small
-  // horizontal scroll, which is preferable to the note disappearing.
-  const FRAME_WIDTH = FRAME_WIDTH_FULL;
+  // Workspace columns are strictly ratio-driven so the layout stays stable
+  // across viewport sizes:
+  //   tracker off → canvas 60% : drawer 40%
+  //   tracker on  → canvas 40% : drawer 40% : tracker 20%
+  // Do not reintroduce FRAME_WIDTH-based clamping here — the canvas slot
+  // adapts its INSIDE content to the slot (the PDF scales / notes collapse to
+  // overlay pins), so the column math stays purely ratio-driven.
+  const trackerWidth = trackerOpen ? Math.round(workspaceWidth * TRACKER_RATIO) : 0;
+  const drawerWidth = Math.round(
+    workspaceWidth * (trackerOpen ? DRAWER_RATIO_TRACKER_ON : DRAWER_RATIO_TRACKER_OFF),
+  );
+  // Assign canvas AFTER the other two so rounding remainders land on the
+  // canvas slot — keeps canvas + drawer + tracker exactly equal to workspaceWidth.
+  const canvasWidth = workspaceWidth - drawerWidth - trackerWidth;
 
-  // 3-way share: rail + canvas + drawer + tracker = workspace.
-  // canvas + drawer split (workspace - rail - tracker) equally so citation PDF
-  // matches main PDF width. Drop the notes column when tracker is open so the
-  // narrower FRAME lets canvas fit alongside drawer + tracker without
-  // squeezing citation below readable.
-  const trackerWidth = trackerOpen
-    ? Math.max(TRACKER_MIN, Math.round(workspaceWidth * TRACKER_RATIO))
-    : 0;
-  const leftRailRight = fileRailW;
-  const splitSpace = workspaceWidth - leftRailRight - trackerWidth;
-  const drawerDefault = Math.round(splitSpace / 2);
-  const maxDrawer = Math.max(DRAWER_MIN, splitSpace - FRAME_WIDTH);
-  const drawerRequested = drawerOverride ?? drawerDefault;
-  const drawerCss = Math.min(maxDrawer, Math.max(DRAWER_MIN, drawerRequested));
+  // Layout cascade for the PDF frame INSIDE the canvas slot:
+  //   1. PDF design width + notes column when canvas can fit both
+  //   2. PDF design width, notes as overlay pins when only PDF fits
+  //   3. PDF scaled down to fit canvas, floor at PDF_MIN_WIDTH
+  // canvasInner subtracts a single FRAME_PAD so the frame doesn't kiss the
+  // canvas slot's edge; the floor at PDF_MIN_WIDTH avoids unreadable widths.
+  const canvasInner = Math.max(PDF_MIN_WIDTH, canvasWidth - FRAME_PAD);
+  const showNotesColumn =
+    canvasInner >= PDF_DESIGN_WIDTH + NOTE_GUTTER + NOTE_WIDTH;
+  const pdfWidth = showNotesColumn
+    ? PDF_DESIGN_WIDTH
+    : Math.min(PDF_DESIGN_WIDTH, Math.max(PDF_MIN_WIDTH, canvasInner));
+  const frameWidth = showNotesColumn ? pdfWidth + NOTE_GUTTER + NOTE_WIDTH : pdfWidth;
+
+  if (import.meta.env.DEV) {
+    const total = canvasWidth + drawerWidth + trackerWidth;
+    if (total !== workspaceWidth) {
+      // eslint-disable-next-line no-console
+      console.warn('[layout] column widths drift', {
+        canvasWidth,
+        drawerWidth,
+        trackerWidth,
+        total,
+        workspaceWidth,
+      });
+    }
+  }
 
   const pdfFrameRef = useRef<HTMLDivElement | null>(null);
+  // The canvas wrapper now owns ALL scrolling (both vertical for tall content
+  // and horizontal for zoomed/wide content). pdfFrameRef no longer carries
+  // overflow:auto, so programmatic scroll targets must address this element.
+  const canvasScrollRef = useRef<HTMLDivElement | null>(null);
 
-  // Scroll PDF frame to a target sourceY when a tracker entry is selected.
-  // Gated on the viewer's onReady callback for the CURRENT activeFileId so we
-  // don't race against a viewer reload — the previous file's scrollHeight (or
-  // its absolutely-positioned overlays) could otherwise briefly satisfy a
-  // "tall enough" check and let us assert scrollTop into content that's
+  // Measured intrinsic height of the pdfFrameRef in CSS px (unscaled). The
+  // sizing wrapper around the `transform: scale()` visual wrapper reserves
+  // `framePaintHeight * zoom` of vertical layout box so the canvas's
+  // overflow:auto sees the real paint extent and can scroll to it.
+  // The frame no longer caps its height (no maxHeight, no internal scroll),
+  // so offsetHeight reflects the full content extent — PDFs report all pages
+  // stacked, images report their natural rendered size, DOCX reports the
+  // mammoth-rendered flow. 800 is a sensible pre-measure default; a
+  // ResizeObserver updates it on first paint and any subsequent reflow
+  // (file swap, zoom-driven width change, late PDF.js page renders, etc.).
+  const [framePaintHeight, setFramePaintHeight] = useState<number>(800);
+  useEffect(() => {
+    const frame = pdfFrameRef.current;
+    if (!frame) return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const h = entry.target instanceof HTMLElement
+          ? entry.target.offsetHeight
+          : entry.contentRect.height;
+        if (h > 0) setFramePaintHeight(h);
+      }
+    });
+    ro.observe(frame);
+    // Seed synchronously in case the observer fires after the first paint.
+    if (frame.offsetHeight > 0) setFramePaintHeight(frame.offsetHeight);
+    return (): void => ro.disconnect();
+  }, [activeFileId, frameWidth]);
+
+  const scaledFrameWidth = frameWidth * zoom;
+  const scaledFrameHeight = framePaintHeight * zoom;
+
+  // Scroll the canvas wrapper to a target sourceY when a tracker entry is
+  // selected. The canvas wrapper is the SOLE scroll owner now — pdfFrameRef
+  // no longer has its own overflow:auto, so a sourceY in frame-local
+  // (unscaled) coords maps to `sourceY * zoom` in canvas-scroll coords.
+  // Gated on the viewer's onReady callback for the CURRENT activeFileId so
+  // we don't race against a viewer reload — the previous file's scrollHeight
+  // (or its absolutely-positioned overlays) could otherwise briefly satisfy
+  // a "tall enough" check and let us assert scrollTop into content that's
   // about to be torn down. Re-asserts across a few rAFs to defeat any late
-  // DOM mutations (e.g. PDF.js text-layer renders, mammoth's innerHTML write).
+  // DOM mutations (e.g. PDF.js text-layer renders, mammoth's innerHTML
+  // write) that change the canvas's scrollHeight after the initial assert.
   useEffect(() => {
     if (!scrollTarget) return;
     if (!activeFileId) return;
     if (viewerReadyFor !== activeFileId) return;
-    const frame = pdfFrameRef.current;
-    if (!frame) return;
+    const scroller = canvasScrollRef.current;
+    if (!scroller) return;
     let cancelled = false;
-    const targetTop = Math.max(0, scrollTarget.sourceY - 80);
+    // sourceY is in unscaled frame-local px. The canvas scrolls SCALED paint,
+    // so multiply by zoom. Subtract 80px so the target lands a bit below the
+    // top edge instead of flush against it.
+    const targetTop = Math.max(0, scrollTarget.sourceY * zoom - 80);
     let repeats = 8;
     const assert = (): void => {
       if (cancelled) return;
-      const f = pdfFrameRef.current;
-      if (f) f.scrollTop = targetTop;
+      const s = canvasScrollRef.current;
+      if (s) s.scrollTop = targetTop;
       if (repeats-- > 0) requestAnimationFrame(assert);
     };
     // Set once synchronously and once on the next paint so the assertion
     // lands both before and after any final layout reflow from the viewer.
-    frame.scrollTop = targetTop;
+    scroller.scrollTop = targetTop;
     requestAnimationFrame(assert);
     return () => {
       cancelled = true;
     };
-  }, [scrollTarget, viewerReadyFor, activeFileId]);
+  }, [scrollTarget, viewerReadyFor, activeFileId, zoom]);
 
   useEffect(() => {
     setPending(null);
     setMainSelection(null);
     setOpenPinId(null);
+    setOpenNoteId(null);
     setDrawerOpen(false);
     // Invalidate the viewer-ready signal so any pending scrollTarget waits
     // for the new file's viewer to fire onReady before asserting scrollTop.
@@ -295,6 +361,56 @@ export function Marginalia({
     };
   }, [openPinId]);
 
+  // Sister effect to the openPinId dismisser — when a note pin's popover is
+  // open (narrow-canvas overlay mode), clicks outside the pin/popover and
+  // Esc close it. Kept separate from the citation effect so the data-attr
+  // closest() checks don't have to multiplex two unrelated selectors.
+  useEffect(() => {
+    if (!openNoteId) return;
+    const onDown = (e: MouseEvent): void => {
+      const t = e.target as HTMLElement | null;
+      if (
+        t?.closest?.('[data-note-popover="1"]') ||
+        t?.closest?.('[data-note-pin="1"]')
+      ) {
+        return;
+      }
+      setOpenNoteId(null);
+    };
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setOpenNoteId(null);
+    };
+    document.addEventListener('mousedown', onDown, true);
+    document.addEventListener('keydown', onKey);
+    return (): void => {
+      document.removeEventListener('mousedown', onDown, true);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [openNoteId]);
+
+  // Hamburger menu: dismiss on outside click (anywhere outside the panel and
+  // the toggle button) or Esc. The panel stays mounted across cycles so we
+  // can fade/translate it without losing scrollTop in the file list.
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: MouseEvent): void => {
+      const t = e.target as Node | null;
+      if (!t) return;
+      if (menuPanelRef.current?.contains(t)) return;
+      if (menuButtonRef.current?.contains(t)) return;
+      setMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown, true);
+    document.addEventListener('keydown', onKey);
+    return (): void => {
+      document.removeEventListener('mousedown', onDown, true);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [menuOpen]);
+
   // Approve / Reject / Hold gate: a citation must exist for the current
   // selection AND have at least one regulation ref attached. Cite + Note
   // remain enabled with just a selection.
@@ -320,6 +436,12 @@ export function Marginalia({
     const frame = pdfFrameRef.current;
     if (!frame) return null;
     const frameRect = frame.getBoundingClientRect();
+    // S is the visual scale: frameRect (visually scaled via ancestor
+    // transform) over frame.offsetWidth (unscaled). Equivalent to `zoom`.
+    // Note: frame.scrollTop/scrollLeft are now always 0 — the frame is no
+    // longer a scroll container; the canvas wrapper scrolls instead. The
+    // math below still reads them so we stay defensive against any future
+    // re-introduction of an inner scroller without having to retouch this.
     const S = frame.offsetWidth ? frameRect.width / frame.offsetWidth : 1;
     const sel = window.getSelection();
     let text: string | undefined;
@@ -474,6 +596,7 @@ export function Marginalia({
     const target = e.target as HTMLElement;
     if (target.dataset?.canvas) {
       setOpenPinId(null);
+      setOpenNoteId(null);
     }
   };
 
@@ -535,256 +658,11 @@ export function Marginalia({
         }}
       >
         <div
-          onMouseEnter={() => setFileRailHover(true)}
-          onMouseLeave={() => setFileRailHover(false)}
-          style={{
-            flex: `0 0 ${fileRailW}px`,
-            minWidth: 0,
-            position: 'relative',
-            transition: 'flex-basis 200ms cubic-bezier(.2,.8,.2,1)',
-            zIndex: 56,
-          }}
-        >
-          <aside
-            style={{
-              position: 'absolute',
-              inset: 0,
-              background: T.surface,
-              overflow: 'hidden',
-              boxShadow: fileRailExpanded
-                ? T.dark
-                  ? '20px 0 60px rgba(0,0,0,.5)'
-                  : '20px 0 60px rgba(20,30,60,.12)'
-                : 'none',
-              transition: 'box-shadow 200ms',
-              display: 'flex',
-              flexDirection: 'column',
-            }}
-          >
-            {/*
-             * Both views are always mounted so the expanded scroll container's
-             * scrollTop survives collapse/expand cycles. The closed-state view
-             * is layered on top via absolute positioning and faded out when
-             * the rail expands; the expanded view sits in flow underneath and
-             * is rendered at the open width regardless (the aside's
-             * overflow: hidden clips it when the rail is 32px). Pointer
-             * events are toggled so only the currently-visible view is
-             * interactive.
-             */}
-            <div
-              style={{
-                width: FILE_RAIL_OPEN_W,
-                height: '100%',
-                display: 'flex',
-                flexDirection: 'column',
-                padding: '10px 0',
-                opacity: fileRailExpanded ? 1 : 0,
-                pointerEvents: fileRailExpanded ? 'auto' : 'none',
-                transition: 'opacity 160ms',
-              }}
-              aria-hidden={!fileRailExpanded}
-            >
-              <div
-                style={{
-                  padding: '4px 16px 8px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                }}
-              >
-                <div
-                  style={{
-                    fontFamily: T.mono,
-                    fontSize: 9,
-                    letterSpacing: '.16em',
-                    color: T.muted,
-                    textTransform: 'uppercase',
-                  }}
-                >
-                  Files · {files.length}
-                </div>
-                <button
-                  onClick={() => setFileRailPinned((p) => !p)}
-                  title={fileRailPinned ? 'Unpin rail' : 'Pin rail open'}
-                  aria-pressed={fileRailPinned}
-                  tabIndex={fileRailExpanded ? 0 : -1}
-                  style={{
-                    border: 0,
-                    background: 'transparent',
-                    color: fileRailPinned ? T.accent : T.muted,
-                    cursor: 'pointer',
-                    fontFamily: T.mono,
-                    fontSize: 11,
-                    padding: 2,
-                  }}
-                >
-                  {fileRailPinned ? '◉' : '○'}
-                </button>
-              </div>
-              <div style={{ flex: 1, overflowY: 'auto' }}>
-                {projectLoading && files.length === 0 && (
-                  <div
-                    style={{
-                      padding: '14px 16px',
-                      fontFamily: T.mono,
-                      fontSize: 10,
-                      letterSpacing: '.12em',
-                      color: T.faint,
-                      textTransform: 'uppercase',
-                    }}
-                  >
-                    Loading…
-                  </div>
-                )}
-                {!projectLoading && projectError && (
-                  <div
-                    style={{
-                      padding: '14px 16px',
-                      fontFamily: T.mono,
-                      fontSize: 10,
-                      letterSpacing: '.06em',
-                      color: 'oklch(0.55 0.18 25)',
-                    }}
-                  >
-                    {projectError.message}
-                  </div>
-                )}
-                {files.map((f) => {
-                  const active = f.id === activeFileId;
-                  const fileFlagged = citations.filter((c) => c.fileId === f.id).length;
-                  return (
-                    <div
-                      key={f.id}
-                      onClick={() => setActiveFileId(f.id)}
-                      style={{
-                        padding: '10px 14px',
-                        cursor: 'pointer',
-                        borderLeft: active ? `2px solid ${T.accent}` : '2px solid transparent',
-                        background: active
-                          ? T.dark
-                            ? 'oklch(0.20 0.005 250)'
-                            : 'oklch(0.97 0.005 80)'
-                          : 'transparent',
-                        display: 'flex',
-                        alignItems: 'flex-start',
-                        gap: 10,
-                      }}
-                    >
-                      <span
-                        style={{
-                          fontFamily: T.mono,
-                          fontSize: 9,
-                          color: T.faint,
-                          marginTop: 3,
-                          letterSpacing: '.08em',
-                        }}
-                      >
-                        {f.kind === 'pdf'
-                          ? 'PDF'
-                          : f.kind === 'image'
-                            ? 'IMG'
-                            : f.kind === 'docx'
-                              ? 'DOC'
-                              : 'FILE'}
-                      </span>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div
-                          style={{
-                            fontFamily: T.serif,
-                            fontSize: 13,
-                            lineHeight: 1.3,
-                            color: active ? T.ink : T.muted,
-                            letterSpacing: '-0.005em',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                          }}
-                        >
-                          {f.name}
-                        </div>
-                        {fileFlagged > 0 && (
-                          <div
-                            style={{
-                              marginTop: 4,
-                              fontFamily: T.mono,
-                              fontSize: 9,
-                              color: REVIEW_STATUS.rejected.color,
-                              letterSpacing: '.06em',
-                            }}
-                          >
-                            ● {fileFlagged} flagged
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-            <div
-              style={{
-                position: 'absolute',
-                top: 0,
-                left: 0,
-                width: FILE_RAIL_CLOSED_W,
-                height: '100%',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                paddingTop: 18,
-                gap: 10,
-                background: T.surface,
-                userSelect: 'none',
-                opacity: fileRailExpanded ? 0 : 1,
-                pointerEvents: fileRailExpanded ? 'none' : 'auto',
-                transition: 'opacity 160ms',
-              }}
-              aria-hidden={fileRailExpanded}
-            >
-              <div
-                style={{
-                  writingMode: 'vertical-rl',
-                  transform: 'rotate(180deg)',
-                  fontFamily: T.mono,
-                  fontSize: 9,
-                  letterSpacing: '.32em',
-                  color: T.muted,
-                  textTransform: 'uppercase',
-                  marginTop: 6,
-                }}
-              >
-                Files · {files.length}
-              </div>
-              <div
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                  marginTop: 'auto',
-                  marginBottom: 18,
-                }}
-              >
-                {files.slice(0, 8).map((f) => (
-                  <div
-                    key={f.id}
-                    title={f.name}
-                    style={{
-                      width: 6,
-                      height: 6,
-                      borderRadius: '50%',
-                      background: f.id === activeFileId ? T.accent : T.rule,
-                    }}
-                  />
-                ))}
-              </div>
-            </div>
-          </aside>
-        </div>
-
-        <div
           data-canvas="1"
+          ref={canvasScrollRef}
           onClick={onCanvasClick}
           style={{
-            flex: '1 1 0',
+            flex: `0 0 ${canvasWidth}px`,
             minWidth: 0,
             position: 'relative',
             overflow: 'auto',
@@ -795,25 +673,72 @@ export function Marginalia({
             cursor: 'crosshair',
             display: 'flex',
             alignItems: 'flex-start',
-            justifyContent: 'center',
+            // Anchor the track at flex-start so when the sizing wrapper
+            // exceeds the canvas slot, the scrollable region starts at
+            // left=0 and the user can scroll BOTH directions. Centering for
+            // the under-slot case is handled inside the track via
+            // `justify-content: center` on a min-width:100% wrapper.
+            justifyContent: 'flex-start',
             padding: '0 0 24px',
           }}
         >
+          {/* Track: keeps the canvas's scroll origin at left=0 and centers
+              the sizing wrapper while it still fits. min-width:100% means
+              the track is at least as wide as the canvas slot (so the
+              centering nested justify-content works in the under-slot
+              case); when the sizing wrapper is wider, the track simply
+              expands to fit and the canvas's overflow:auto handles the
+              scrollbar. */}
           <div
             style={{
-              transform: `scale(${zoom})`,
-              transformOrigin: 'top center',
-              transition: 'transform 280ms cubic-bezier(.2,.8,.2,1)',
+              minWidth: '100%',
+              display: 'flex',
+              alignItems: 'flex-start',
+              justifyContent: 'center',
               flexShrink: 0,
+            }}
+          >
+          <div
+            style={{
+              // Sizing wrapper — reserves the scaled paint's layout box so
+              // the canvas's overflow:auto sees the true extent and can
+              // scroll to BOTH the left and right of the scaled content.
+              // Width/height transition in lockstep with the visual scale
+              // so the 280ms zoom animation stays in sync.
+              width: scaledFrameWidth,
+              height: scaledFrameHeight,
+              position: 'relative',
+              flexShrink: 0,
+              transition:
+                'width 280ms cubic-bezier(.2,.8,.2,1), height 280ms cubic-bezier(.2,.8,.2,1)',
+            }}
+          >
+          <div
+            style={{
+              // Visual wrapper — paints the document at the scale factor.
+              // top-left origin so the scaled paint aligns with the sizing
+              // wrapper's (0,0). Absolutely positioned inside the sizing
+              // wrapper so its scaled overflow does not feed back into
+              // layout (the sizing wrapper already reserves the box).
+              transform: `scale(${zoom})`,
+              transformOrigin: 'top left',
+              transition: 'transform 280ms cubic-bezier(.2,.8,.2,1)',
+              width: frameWidth,
+              position: 'absolute',
+              top: 0,
+              left: 0,
             }}
           >
           <div
             ref={pdfFrameRef}
             style={{
+              // No own scroll context: the canvas wrapper above owns ALL
+              // scrolling (both axes). The frame grows to its natural
+              // content height/width; the canvas's overflow:auto sees the
+              // full scaled extent via the sizing wrapper and shows a single
+              // pair of scrollbars when the content exceeds the slot.
               position: 'relative',
-              width: FRAME_WIDTH,
-              maxHeight: 792,
-              overflow: 'auto',
+              width: frameWidth,
               background: T.dark ? 'oklch(0.93 0.005 80)' : 'white',
               boxShadow: T.dark
                 ? '0 20px 60px rgba(0,0,0,.6)'
@@ -821,13 +746,12 @@ export function Marginalia({
               border: `1px solid ${T.rule}`,
             }}
             onMouseDown={(e) => e.stopPropagation()}
-            onWheel={(e) => e.stopPropagation()}
           >
-            <div style={{ position: 'relative', width: FRAME_WIDTH }}>
+            <div style={{ position: 'relative', width: frameWidth }}>
               {file?.kind === 'pdf' ? (
                 <PdfCanvas
                   url={file.url}
-                  width={PDF_WIDTH}
+                  width={pdfWidth}
                   T={T}
                   onSelectionChange={handleMainSelection}
                   onReady={() => setViewerReadyFor(file.id)}
@@ -1177,13 +1101,14 @@ export function Marginalia({
                 );
               })}
 
-              {fileNotes.map((n) => (
+              {showNotesColumn
+                ? fileNotes.map((n) => (
                   <div
                     key={n.id}
                     onClick={(e) => e.stopPropagation()}
                     style={{
                       position: 'absolute',
-                      left: PDF_WIDTH + NOTE_GUTTER,
+                      left: pdfWidth + NOTE_GUTTER,
                       top: n.sourceY,
                       width: NOTE_WIDTH,
                       padding: '10px 12px 12px',
@@ -1252,14 +1177,144 @@ export function Marginalia({
                     </div>
                     {n.text}
                   </div>
-                ))}
+                ))
+                : fileNotes.map((n) => {
+                  const isOpen = openNoteId === n.id;
+                  return (
+                    <div
+                      key={n.id}
+                      style={{
+                        position: 'absolute',
+                        right: 6,
+                        top: n.sourceY - 4,
+                        zIndex: 5,
+                      }}
+                    >
+                      <button
+                        data-note-pin="1"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setOpenNoteId(isOpen ? null : n.id);
+                        }}
+                        title={n.text}
+                        style={{
+                          minWidth: 22,
+                          height: 22,
+                          padding: '0 6px',
+                          borderRadius: 11,
+                          border: `1px solid ${T.dark ? 'oklch(0.55 0.06 75)' : 'oklch(0.65 0.10 75)'}`,
+                          background: isOpen
+                            ? T.dark
+                              ? 'oklch(0.55 0.06 75)'
+                              : 'oklch(0.65 0.10 75)'
+                            : T.dark
+                              ? 'oklch(0.22 0.04 75)'
+                              : 'oklch(0.97 0.07 90)',
+                          color: isOpen
+                            ? 'white'
+                            : T.dark
+                              ? 'oklch(0.94 0.04 80)'
+                              : 'oklch(0.35 0.05 75)',
+                          fontFamily: T.mono,
+                          fontSize: 11,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          boxShadow: '0 2px 6px rgba(0,0,0,.10)',
+                          lineHeight: 1,
+                        }}
+                      >
+                        ✎
+                      </button>
+                      {isOpen && (
+                        <div
+                          data-note-popover="1"
+                          onClick={(e) => e.stopPropagation()}
+                          style={{
+                            position: 'absolute',
+                            // Anchor popover to the LEFT of the pin so it
+                            // stays inside the frame (pin sits at right:6).
+                            right: 30,
+                            top: -4,
+                            width: NOTE_WIDTH,
+                            padding: '10px 12px 12px',
+                            borderRadius: 4,
+                            background: T.dark
+                              ? 'oklch(0.22 0.04 75)'
+                              : 'oklch(0.97 0.07 90)',
+                            border: `1px solid ${T.dark ? 'oklch(0.40 0.05 75)' : 'oklch(0.85 0.07 90)'}`,
+                            fontFamily: T.serif,
+                            fontSize: 13,
+                            lineHeight: 1.45,
+                            color: T.dark
+                              ? 'oklch(0.94 0.04 80)'
+                              : 'oklch(0.30 0.04 75)',
+                            boxShadow: T.dark
+                              ? '0 12px 32px rgba(0,0,0,.5)'
+                              : '0 12px 32px rgba(120,90,20,.18)',
+                            zIndex: 10,
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              fontFamily: T.mono,
+                              fontSize: 9,
+                              letterSpacing: '.16em',
+                              textTransform: 'uppercase',
+                              opacity: 0.7,
+                              marginBottom: 6,
+                              gap: 8,
+                            }}
+                          >
+                            <span>Note{n.page ? ` · p.${n.page}` : ''}</span>
+                            <button
+                              onClick={() => {
+                                setOpenNoteId(null);
+                                void log.removeNote(n.id);
+                              }}
+                              aria-label="Delete note"
+                              title="Delete note"
+                              style={{
+                                border: '1px solid currentColor',
+                                background: 'transparent',
+                                color: 'inherit',
+                                cursor: 'pointer',
+                                fontSize: 11,
+                                width: 20,
+                                height: 20,
+                                padding: 0,
+                                borderRadius: '50%',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                opacity: 0.7,
+                                flexShrink: 0,
+                                lineHeight: 1,
+                              }}
+                            >
+                              ✕
+                            </button>
+                          </div>
+                          {n.text}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
 
               {draftIsForActive && draftNote && (
                 <div
                   onClick={(e) => e.stopPropagation()}
                   style={{
                     position: 'absolute',
-                    left: PDF_WIDTH + NOTE_GUTTER,
+                    ...(showNotesColumn
+                      ? { left: pdfWidth + NOTE_GUTTER }
+                      : { right: 6 }),
                     top: draftNote.sourceY,
                     width: NOTE_WIDTH,
                     padding: '10px 12px',
@@ -1269,6 +1324,13 @@ export function Marginalia({
                     fontFamily: T.serif,
                     fontSize: 13,
                     zIndex: 5,
+                    ...(showNotesColumn
+                      ? null
+                      : {
+                          boxShadow: T.dark
+                            ? '0 12px 32px rgba(0,0,0,.5)'
+                            : '0 12px 32px rgba(120,90,20,.18)',
+                        }),
                   }}
                 >
                   <textarea
@@ -1347,11 +1409,13 @@ export function Marginalia({
             </div>
           </div>
           </div>
+          </div>
+          </div>
         </div>
 
         <div
           style={{
-            flex: `0 0 ${drawerCss}px`,
+            flex: `0 0 ${drawerWidth}px`,
             minWidth: 0,
             position: 'relative',
           }}
@@ -1374,9 +1438,8 @@ export function Marginalia({
             }}
             onAttachReg={attachReg}
             onDetachReg={detachReg}
-            onWidthChange={setDrawerWidth}
             requestedReg={requestedReg}
-            forceWidth={drawerCss}
+            forceWidth={drawerWidth}
             alwaysExpanded
           />
         </div>
@@ -1400,6 +1463,186 @@ export function Marginalia({
         )}
       </div>
 
+      {/*
+       * File menu panel — slides in from the left as an overlay above the
+       * main row (canvas/drawer/tracker). Always mounted so the file list's
+       * scrollTop survives open/close cycles; opacity + translateX + pointer-
+       * events toggle on `menuOpen` drive the slide-in. Positioned absolute
+       * within `data-workspace="1"` so it stays inside the workspace bounds.
+       */}
+      <div
+        ref={menuPanelRef}
+        role="dialog"
+        aria-modal="false"
+        aria-label="Files"
+        aria-hidden={!menuOpen}
+        style={{
+          position: 'absolute',
+          top: 70,
+          bottom: 38,
+          left: 0,
+          width: MENU_PANEL_W,
+          background: T.surface,
+          borderRight: `1px solid ${T.rule}`,
+          boxShadow: menuOpen
+            ? T.dark
+              ? '20px 0 60px rgba(0,0,0,.5)'
+              : '20px 0 60px rgba(20,30,60,.18)'
+            : 'none',
+          display: 'flex',
+          flexDirection: 'column',
+          opacity: menuOpen ? 1 : 0,
+          pointerEvents: menuOpen ? 'auto' : 'none',
+          transform: menuOpen ? 'translateX(0)' : 'translateX(-100%)',
+          transition:
+            'transform 200ms cubic-bezier(.2,.8,.2,1), opacity 200ms cubic-bezier(.2,.8,.2,1), box-shadow 200ms',
+          zIndex: 70,
+        }}
+      >
+        <div
+          style={{
+            padding: '12px 16px 8px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            userSelect: 'none',
+          }}
+        >
+          <div
+            style={{
+              fontFamily: T.mono,
+              fontSize: 9,
+              letterSpacing: '.16em',
+              color: T.muted,
+              textTransform: 'uppercase',
+            }}
+          >
+            Files · {files.length}
+          </div>
+          <button
+            onClick={() => setMenuOpen(false)}
+            aria-label="Close files"
+            title="Close"
+            tabIndex={menuOpen ? 0 : -1}
+            style={{
+              width: 22,
+              height: 22,
+              border: 0,
+              background: 'transparent',
+              color: T.muted,
+              cursor: 'pointer',
+              fontFamily: T.mono,
+              fontSize: 13,
+              padding: 0,
+              borderRadius: 6,
+            }}
+          >
+            ✕
+          </button>
+        </div>
+        <div style={{ flex: 1, overflowY: 'auto' }}>
+          {projectLoading && files.length === 0 && (
+            <div
+              style={{
+                padding: '14px 16px',
+                fontFamily: T.mono,
+                fontSize: 10,
+                letterSpacing: '.12em',
+                color: T.faint,
+                textTransform: 'uppercase',
+              }}
+            >
+              Loading…
+            </div>
+          )}
+          {!projectLoading && projectError && (
+            <div
+              style={{
+                padding: '14px 16px',
+                fontFamily: T.mono,
+                fontSize: 10,
+                letterSpacing: '.06em',
+                color: 'oklch(0.55 0.18 25)',
+              }}
+            >
+              {projectError.message}
+            </div>
+          )}
+          {files.map((f) => {
+            const active = f.id === activeFileId;
+            const fileFlagged = citations.filter((c) => c.fileId === f.id).length;
+            return (
+              <div
+                key={f.id}
+                onClick={() => {
+                  setActiveFileId(f.id);
+                  setMenuOpen(false);
+                }}
+                style={{
+                  padding: '10px 14px',
+                  cursor: 'pointer',
+                  borderLeft: active ? `2px solid ${T.accent}` : '2px solid transparent',
+                  background: active
+                    ? T.dark
+                      ? 'oklch(0.20 0.005 250)'
+                      : 'oklch(0.97 0.005 80)'
+                    : 'transparent',
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: 10,
+                }}
+              >
+                <span
+                  style={{
+                    fontFamily: T.mono,
+                    fontSize: 9,
+                    color: T.faint,
+                    marginTop: 3,
+                    letterSpacing: '.08em',
+                  }}
+                >
+                  {f.kind === 'pdf'
+                    ? 'PDF'
+                    : f.kind === 'image'
+                      ? 'IMG'
+                      : f.kind === 'docx'
+                        ? 'DOC'
+                        : 'FILE'}
+                </span>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div
+                    style={{
+                      fontFamily: T.serif,
+                      fontSize: 13,
+                      lineHeight: 1.3,
+                      color: active ? T.ink : T.muted,
+                      letterSpacing: '-0.005em',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {f.name}
+                  </div>
+                  {fileFlagged > 0 && (
+                    <div
+                      style={{
+                        marginTop: 4,
+                        fontFamily: T.mono,
+                        fontSize: 9,
+                        color: REVIEW_STATUS.rejected.color,
+                        letterSpacing: '.06em',
+                      }}
+                    >
+                      ● {fileFlagged} flagged
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
       <div
         style={{
           position: 'absolute',
@@ -1418,17 +1661,74 @@ export function Marginalia({
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: 12,
-            padding: '8px 14px',
+            gap: 10,
+            padding: '6px 14px 6px 8px',
             background: T.surface,
             border: `1px solid ${T.rule}`,
             borderRadius: 999,
             pointerEvents: 'auto',
+            userSelect: 'none',
             boxShadow: T.dark
               ? '0 4px 16px rgba(0,0,0,.4)'
               : '0 4px 16px rgba(20,30,60,.06)',
           }}
         >
+          <button
+            ref={menuButtonRef}
+            onClick={() => setMenuOpen((o) => !o)}
+            aria-label="Open files"
+            aria-expanded={menuOpen}
+            title="Files"
+            style={{
+              width: 28,
+              height: 28,
+              border: 0,
+              background: menuOpen
+                ? T.dark
+                  ? 'oklch(0.22 0.04 255)'
+                  : 'oklch(0.96 0.04 255)'
+                : 'transparent',
+              color: menuOpen ? T.accent : T.ink,
+              borderRadius: 999,
+              cursor: 'pointer',
+              display: 'inline-flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 3,
+              padding: 0,
+              userSelect: 'none',
+              transition: 'background 160ms, color 160ms',
+            }}
+          >
+            <span
+              style={{
+                display: 'block',
+                width: 14,
+                height: 1.5,
+                background: 'currentColor',
+                borderRadius: 1,
+              }}
+            />
+            <span
+              style={{
+                display: 'block',
+                width: 14,
+                height: 1.5,
+                background: 'currentColor',
+                borderRadius: 1,
+              }}
+            />
+            <span
+              style={{
+                display: 'block',
+                width: 14,
+                height: 1.5,
+                background: 'currentColor',
+                borderRadius: 1,
+              }}
+            />
+          </button>
           <span style={{ fontFamily: T.serif, fontSize: 14, fontWeight: 500, letterSpacing: '-0.005em' }}>
             DER
           </span>
