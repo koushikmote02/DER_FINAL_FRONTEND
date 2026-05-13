@@ -559,197 +559,224 @@ export function Marginalia({
               transition: 'box-shadow 200ms',
               display: 'flex',
               flexDirection: 'column',
-              padding: fileRailExpanded ? '10px 0' : 0,
             }}
           >
-            {!fileRailExpanded ? (
+            {/*
+             * Both views are always mounted so the expanded scroll container's
+             * scrollTop survives collapse/expand cycles. The closed-state view
+             * is layered on top via absolute positioning and faded out when
+             * the rail expands; the expanded view sits in flow underneath and
+             * is rendered at the open width regardless (the aside's
+             * overflow: hidden clips it when the rail is 32px). Pointer
+             * events are toggled so only the currently-visible view is
+             * interactive.
+             */}
+            <div
+              style={{
+                width: FILE_RAIL_OPEN_W,
+                height: '100%',
+                display: 'flex',
+                flexDirection: 'column',
+                padding: '10px 0',
+                opacity: fileRailExpanded ? 1 : 0,
+                pointerEvents: fileRailExpanded ? 'auto' : 'none',
+                transition: 'opacity 160ms',
+              }}
+              aria-hidden={!fileRailExpanded}
+            >
               <div
                 style={{
-                  width: FILE_RAIL_CLOSED_W,
-                  height: '100%',
+                  padding: '4px 16px 8px',
                   display: 'flex',
-                  flexDirection: 'column',
                   alignItems: 'center',
-                  paddingTop: 18,
-                  gap: 10,
-                  userSelect: 'none',
+                  justifyContent: 'space-between',
                 }}
               >
                 <div
                   style={{
-                    writingMode: 'vertical-rl',
-                    transform: 'rotate(180deg)',
                     fontFamily: T.mono,
                     fontSize: 9,
-                    letterSpacing: '.32em',
+                    letterSpacing: '.16em',
                     color: T.muted,
                     textTransform: 'uppercase',
-                    marginTop: 6,
                   }}
                 >
                   Files · {files.length}
                 </div>
-                <div
+                <button
+                  onClick={() => setFileRailPinned((p) => !p)}
+                  title={fileRailPinned ? 'Unpin rail' : 'Pin rail open'}
+                  aria-pressed={fileRailPinned}
+                  tabIndex={fileRailExpanded ? 0 : -1}
                   style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 6,
-                    marginTop: 'auto',
-                    marginBottom: 18,
+                    border: 0,
+                    background: 'transparent',
+                    color: fileRailPinned ? T.accent : T.muted,
+                    cursor: 'pointer',
+                    fontFamily: T.mono,
+                    fontSize: 11,
+                    padding: 2,
                   }}
                 >
-                  {files.slice(0, 8).map((f) => (
-                    <div
-                      key={f.id}
-                      title={f.name}
-                      style={{
-                        width: 6,
-                        height: 6,
-                        borderRadius: '50%',
-                        background: f.id === activeFileId ? T.accent : T.rule,
-                      }}
-                    />
-                  ))}
-                </div>
+                  {fileRailPinned ? '◉' : '○'}
+                </button>
               </div>
-            ) : (
-              <>
-                <div
-                  style={{
-                    padding: '4px 16px 8px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                  }}
-                >
+              <div style={{ flex: 1, overflowY: 'auto' }}>
+                {projectLoading && files.length === 0 && (
                   <div
                     style={{
+                      padding: '14px 16px',
                       fontFamily: T.mono,
-                      fontSize: 9,
-                      letterSpacing: '.16em',
-                      color: T.muted,
+                      fontSize: 10,
+                      letterSpacing: '.12em',
+                      color: T.faint,
                       textTransform: 'uppercase',
                     }}
                   >
-                    Files · {files.length}
+                    Loading…
                   </div>
-                  <button
-                    onClick={() => setFileRailPinned((p) => !p)}
-                    title={fileRailPinned ? 'Unpin rail' : 'Pin rail open'}
-                    aria-pressed={fileRailPinned}
+                )}
+                {!projectLoading && projectError && (
+                  <div
                     style={{
-                      border: 0,
-                      background: 'transparent',
-                      color: fileRailPinned ? T.accent : T.muted,
-                      cursor: 'pointer',
+                      padding: '14px 16px',
                       fontFamily: T.mono,
-                      fontSize: 11,
-                      padding: 2,
+                      fontSize: 10,
+                      letterSpacing: '.06em',
+                      color: 'oklch(0.55 0.18 25)',
                     }}
                   >
-                    {fileRailPinned ? '◉' : '○'}
-                  </button>
-                </div>
-                <div style={{ flex: 1, overflowY: 'auto' }}>
-                  {projectLoading && files.length === 0 && (
+                    {projectError.message}
+                  </div>
+                )}
+                {files.map((f) => {
+                  const active = f.id === activeFileId;
+                  const fileFlagged = citations.filter((c) => c.fileId === f.id).length;
+                  return (
                     <div
+                      key={f.id}
+                      onClick={() => setActiveFileId(f.id)}
                       style={{
-                        padding: '14px 16px',
-                        fontFamily: T.mono,
-                        fontSize: 10,
-                        letterSpacing: '.12em',
-                        color: T.faint,
-                        textTransform: 'uppercase',
+                        padding: '10px 14px',
+                        cursor: 'pointer',
+                        borderLeft: active ? `2px solid ${T.accent}` : '2px solid transparent',
+                        background: active
+                          ? T.dark
+                            ? 'oklch(0.20 0.005 250)'
+                            : 'oklch(0.97 0.005 80)'
+                          : 'transparent',
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: 10,
                       }}
                     >
-                      Loading…
-                    </div>
-                  )}
-                  {!projectLoading && projectError && (
-                    <div
-                      style={{
-                        padding: '14px 16px',
-                        fontFamily: T.mono,
-                        fontSize: 10,
-                        letterSpacing: '.06em',
-                        color: 'oklch(0.55 0.18 25)',
-                      }}
-                    >
-                      {projectError.message}
-                    </div>
-                  )}
-                  {files.map((f) => {
-                    const active = f.id === activeFileId;
-                    const fileFlagged = citations.filter((c) => c.fileId === f.id).length;
-                    return (
-                      <div
-                        key={f.id}
-                        onClick={() => setActiveFileId(f.id)}
+                      <span
                         style={{
-                          padding: '10px 14px',
-                          cursor: 'pointer',
-                          borderLeft: active ? `2px solid ${T.accent}` : '2px solid transparent',
-                          background: active
-                            ? T.dark
-                              ? 'oklch(0.20 0.005 250)'
-                              : 'oklch(0.97 0.005 80)'
-                            : 'transparent',
-                          display: 'flex',
-                          alignItems: 'flex-start',
-                          gap: 10,
+                          fontFamily: T.mono,
+                          fontSize: 9,
+                          color: T.faint,
+                          marginTop: 3,
+                          letterSpacing: '.08em',
                         }}
                       >
-                        <span
+                        {f.kind === 'pdf'
+                          ? 'PDF'
+                          : f.kind === 'image'
+                            ? 'IMG'
+                            : f.kind === 'docx'
+                              ? 'DOC'
+                              : 'FILE'}
+                      </span>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div
                           style={{
-                            fontFamily: T.mono,
-                            fontSize: 9,
-                            color: T.faint,
-                            marginTop: 3,
-                            letterSpacing: '.08em',
+                            fontFamily: T.serif,
+                            fontSize: 13,
+                            lineHeight: 1.3,
+                            color: active ? T.ink : T.muted,
+                            letterSpacing: '-0.005em',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
                           }}
                         >
-                          {f.kind === 'pdf'
-                            ? 'PDF'
-                            : f.kind === 'image'
-                              ? 'IMG'
-                              : f.kind === 'docx'
-                                ? 'DOC'
-                                : 'FILE'}
-                        </span>
-                        <div style={{ flex: 1, minWidth: 0 }}>
+                          {f.name}
+                        </div>
+                        {fileFlagged > 0 && (
                           <div
                             style={{
-                              fontFamily: T.serif,
-                              fontSize: 13,
-                              lineHeight: 1.3,
-                              color: active ? T.ink : T.muted,
-                              letterSpacing: '-0.005em',
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
+                              marginTop: 4,
+                              fontFamily: T.mono,
+                              fontSize: 9,
+                              color: REVIEW_STATUS.rejected.color,
+                              letterSpacing: '.06em',
                             }}
                           >
-                            {f.name}
+                            ● {fileFlagged} flagged
                           </div>
-                          {fileFlagged > 0 && (
-                            <div
-                              style={{
-                                marginTop: 4,
-                                fontFamily: T.mono,
-                                fontSize: 9,
-                                color: REVIEW_STATUS.rejected.color,
-                                letterSpacing: '.06em',
-                              }}
-                            >
-                              ● {fileFlagged} flagged
-                            </div>
-                          )}
-                        </div>
+                        )}
                       </div>
-                    );
-                  })}
-                </div>
-              </>
-            )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+            <div
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                width: FILE_RAIL_CLOSED_W,
+                height: '100%',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                paddingTop: 18,
+                gap: 10,
+                background: T.surface,
+                userSelect: 'none',
+                opacity: fileRailExpanded ? 0 : 1,
+                pointerEvents: fileRailExpanded ? 'none' : 'auto',
+                transition: 'opacity 160ms',
+              }}
+              aria-hidden={fileRailExpanded}
+            >
+              <div
+                style={{
+                  writingMode: 'vertical-rl',
+                  transform: 'rotate(180deg)',
+                  fontFamily: T.mono,
+                  fontSize: 9,
+                  letterSpacing: '.32em',
+                  color: T.muted,
+                  textTransform: 'uppercase',
+                  marginTop: 6,
+                }}
+              >
+                Files · {files.length}
+              </div>
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                  marginTop: 'auto',
+                  marginBottom: 18,
+                }}
+              >
+                {files.slice(0, 8).map((f) => (
+                  <div
+                    key={f.id}
+                    title={f.name}
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: '50%',
+                      background: f.id === activeFileId ? T.accent : T.rule,
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
           </aside>
         </div>
 
