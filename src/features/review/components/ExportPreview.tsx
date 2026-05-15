@@ -3,6 +3,15 @@ import { useMemo } from 'react';
 import { formatRelativeTime, type ThemeTokens } from '@shared/index';
 
 import { DECISION_BAND } from '../constants';
+
+/** Pale fill per decision — matches the export `.doc` palette so the preview
+ *  reflects what the user will see when Word opens the file. */
+const DECISION_FILL: Record<string, string> = {
+  approve: '#d6f0dc',
+  reject: '#fadbd8',
+  hold: '#fff3bf',
+  pending: '#eeeeee',
+};
 import { downloadExportDoc } from '../lib/exportDoc';
 import { useReviewLog } from '../state/ReviewLog';
 import type { CitationEntry, NoteEntry } from '../types';
@@ -251,13 +260,19 @@ export function ExportPreview({
                   const tone = c.decision
                     ? DECISION_BAND[c.decision]
                     : { stroke: '#888', label: 'Pending' };
+                  const decisionKey = c.decision ?? 'pending';
                   return (
                     <div
                       key={c.id}
                       style={{
-                        marginTop: 18,
-                        paddingLeft: 16,
-                        borderLeft: `3px solid ${tone.stroke}`,
+                        marginTop: i === 0 ? 18 : 0,
+                        marginBottom: 14,
+                        padding: '12px 14px',
+                        borderLeft: `4px solid ${tone.stroke}`,
+                        border: `1px solid ${tone.stroke}`,
+                        borderLeftWidth: 4,
+                        background: DECISION_FILL[decisionKey],
+                        borderRadius: 4,
                       }}
                     >
                       <div
@@ -269,18 +284,31 @@ export function ExportPreview({
                           textTransform: 'uppercase',
                         }}
                       >
-                        {i + 1}. {tone.label} · {c.fileName}
+                        {i + 1}. {tone.label} · {c.fileName?.split('/').pop() ?? c.fileName}
                         {c.page ? ` · p.${c.page}` : ''} · {formatRelativeTime(c.createdAt)}
                       </div>
-                      <p
+                      <div
                         style={{
-                          marginTop: 6,
-                          fontSize: 13.5,
-                          fontStyle: 'italic',
-                          color: '#222',
+                          marginTop: 8,
+                          fontFamily: T.mono,
+                          fontSize: 9,
+                          letterSpacing: '.12em',
+                          color: '#888',
+                          textTransform: 'uppercase',
                         }}
                       >
-                        &quot;{c.sourceText}&quot;
+                        Source text (highlighted)
+                      </div>
+                      <p style={{ marginTop: 4, fontSize: 13.5, color: '#1f1f1f' }}>
+                        <span
+                          style={{
+                            backgroundColor: DECISION_FILL[c.decision ?? 'pending'],
+                            padding: '1px 4px',
+                            borderRadius: 2,
+                          }}
+                        >
+                          {c.sourceText}
+                        </span>
                       </p>
                       {c.refs.length > 0 && (
                         <div
@@ -309,6 +337,8 @@ export function ExportPreview({
                                   fontFamily: T.mono,
                                   fontSize: 10,
                                   color: '#666',
+                                  fontWeight: 600,
+                                  letterSpacing: '.04em',
                                 }}
                               >
                                 {r.fromName}
@@ -367,7 +397,8 @@ export function ExportPreview({
                       }}
                     >
                       Note {i + 1}
-                      {n.fileName ? ` · ${n.fileName}` : ''} · {formatRelativeTime(n.createdAt)}
+                      {n.fileName ? ` · ${n.fileName.split('/').pop()}` : ''} ·{' '}
+                      {formatRelativeTime(n.createdAt)}
                     </div>
                     <div style={{ marginTop: 6, fontSize: 13.5, whiteSpace: 'pre-wrap' }}>
                       {n.text}

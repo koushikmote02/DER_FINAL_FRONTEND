@@ -5,6 +5,7 @@ import type { ThemeTokens } from '@shared/index';
 
 import {
   acPdfUrl,
+  cfrPdfUrl,
   searchUnified,
   type AttachRegulationInput,
   type AttachRegulationKind,
@@ -88,6 +89,19 @@ export function CitationDrawer({
 
   const [attaching, setAttaching] = useState(false);
   const [detachingId, setDetachingId] = useState<string | null>(null);
+
+  // Drawer-local zoom for the PDF viewer. Independent of Marginalia's
+  // main-canvas zoom — sticky across tab switches so a user-chosen scale
+  // (e.g. "150%") carries over to the next citation. Range 0.5–2.0, step 0.1.
+  const [zoom, setZoom] = useState(1);
+  const drawerFrameRef = useRef<HTMLDivElement | null>(null);
+  // Measured intrinsic height of the PDF frame in CSS px (unscaled). The
+  // sizing wrapper reserves `framePaintHeight * zoom` of vertical layout box
+  // so the outer scroll wrapper sees the true scaled extent. Same pattern as
+  // Marginalia's main canvas. 800px is a sensible pre-measure default; the
+  // ResizeObserver below updates it on first paint and any subsequent reflow
+  // (tab swap, PDF.js late page renders, etc.).
+  const [framePaintHeight, setFramePaintHeight] = useState<number>(800);
 
   /** Map the unified-search detected/kind values to the attach endpoint's
    *  `kind` enum. Returns null when there's nothing to attach (eCFR HTML,
@@ -207,6 +221,29 @@ export function CitationDrawer({
   }, [forceWidth]);
 
   const asideRef = useRef<HTMLElement | null>(null);
+
+  // Tab strip uses a visible 8px scrollbar (styled in globals.css via the
+  // `.tab-row-scroll` class) — sufficient affordance, no chevrons needed.
+  const tabRowRef = useRef<HTMLDivElement | null>(null);
+
+  // Observe the PDF frame's intrinsic height so the sizing wrapper around
+  // the scaled visual matches the painted extent. Re-runs when the active
+  // regulation or the inner pdfW changes (both swap the rendered document).
+  useEffect(() => {
+    const frame = drawerFrameRef.current;
+    if (!frame) return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const h = entry.target instanceof HTMLElement
+          ? entry.target.offsetHeight
+          : entry.contentRect.height;
+        if (h > 0) setFramePaintHeight(h);
+      }
+    });
+    ro.observe(frame);
+    if (frame.offsetHeight > 0) setFramePaintHeight(frame.offsetHeight);
+    return (): void => ro.disconnect();
+  }, [activeId, width]);
 
   useEffect(() => {
     if (!dragging) return;
@@ -439,6 +476,66 @@ export function CitationDrawer({
                     searching…
                   </span>
                 )}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: '3px 8px',
+                    background: T.bg,
+                    border: `1px solid ${T.rule}`,
+                    borderRadius: 999,
+                    fontFamily: T.mono,
+                    fontSize: 10,
+                    color: T.muted,
+                    flexShrink: 0,
+                  }}
+                  title="Zoom PDF viewer"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setZoom((z) => Math.max(0.5, Math.round((z - 0.1) * 10) / 10))}
+                    style={{
+                      width: 18,
+                      height: 18,
+                      borderRadius: 4,
+                      border: 0,
+                      background: 'transparent',
+                      color: T.muted,
+                      cursor: 'pointer',
+                      fontFamily: T.mono,
+                      fontSize: 12,
+                      lineHeight: 1,
+                      padding: 0,
+                    }}
+                    aria-label="Zoom out"
+                  >
+                    −
+                  </button>
+                  <span style={{ width: 32, textAlign: 'center', color: T.ink }}>
+                    {Math.round(zoom * 100)}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setZoom((z) => Math.min(2, Math.round((z + 0.1) * 10) / 10))}
+                    style={{
+                      width: 18,
+                      height: 18,
+                      borderRadius: 4,
+                      border: 0,
+                      background: 'transparent',
+                      color: T.muted,
+                      cursor: 'pointer',
+                      fontFamily: T.mono,
+                      fontSize: 12,
+                      lineHeight: 1,
+                      padding: 0,
+                    }}
+                    aria-label="Zoom in"
+                  >
+                    +
+                  </button>
+                </div>
                 {(results || searchError) && !searching && (
                   <button
                     onClick={() => {
@@ -769,15 +866,28 @@ export function CitationDrawer({
                   display: 'flex',
                   alignItems: 'flex-end',
                   background: T.bg,
-                  paddingLeft: 12,
+                  paddingLeft: 4,
                   paddingRight: 4,
                   paddingTop: 4,
                   borderBottom: `1px solid ${T.rule}`,
                   gap: 2,
-                  overflowX: 'auto',
-                  scrollbarWidth: 'none',
                 }}
               >
+                <div
+                  ref={tabRowRef}
+                  className="tab-row-scroll"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-end',
+                    gap: 2,
+                    paddingLeft: 8,
+                    paddingBottom: 6,
+                    overflowX: 'auto',
+                    overflowY: 'hidden',
+                    flex: '1 1 auto',
+                    minWidth: 0,
+                  }}
+                >
                 {regulations.map((r) => {
                   const isActive = r.id === activeId;
                   const shortName = r.name.replace(/\.\w+$/, '');
@@ -897,7 +1007,7 @@ export function CitationDrawer({
                   onChange={handleFile}
                   style={{ display: 'none' }}
                 />
-                <div style={{ flex: 1 }} />
+                </div>
                 {open && (
                   <button
                     onClick={onClose}
@@ -951,16 +1061,125 @@ export function CitationDrawer({
                     if (src === 'ac' || src === 'faa-catalog') {
                       return acPdfUrl(reg.code ?? reg.name, getToken());
                     }
+                    if (src && src.startsWith('cfr')) {
+                      // Match any backend label starting with `cfr` (e.g.
+                      // `cfr`, `cfr-section`, `cfr-part`, `cfr-page`). Backend's
+                      // `code` may be any of: `"14 CFR 25.1309"`,
+                      // `"14 CFR Part 25"`, `"25.1309"`, `"25"`, `"Part 25"`.
+                      //
+                      // Strip the `"<title> CFR"` prefix BEFORE extracting the
+                      // section/part — otherwise the title digits ("14") match
+                      // the part regex first and we end up requesting Part 14
+                      // for a "14 CFR Part 49" query.
+                      const raw = (reg.code ?? reg.name ?? '').trim();
+                      const tm = raw.match(/^(\d+)\s+CFR\s*/i);
+                      const title = tm ? Number(tm[1]) : 14;
+                      const tail = tm ? raw.slice(tm[0].length) : raw;
+                      const sm = tail.match(/(\d+\.\d+[a-z]?)/i); // section like 25.1309
+                      const pm = tail.match(/(\d+)(?!\.)/); // bare part number
+                      const ident = sm ? sm[1]! : pm ? pm[1]! : null;
+                      if (ident) {
+                        return cfrPdfUrl(ident, getToken(), title);
+                      }
+                    }
+                    if (src === 'faa-form') {
+                      // reg.code = "8130-9"
+                      return `/api/forms/find-form?number=${encodeURIComponent(
+                        reg.code ?? '',
+                      )}&token=${encodeURIComponent(getToken() ?? '')}`;
+                    }
                     return reg.url;
                   };
-                  const isPdfSource = (s?: string): boolean =>
-                    s === 'ac' ||
-                    s === 'faa-catalog' || // backend's actual label for cached ACs
-                    s === 'faa-form' ||
-                    s === 'fr-doc' ||
-                    s === 'upload' ||
-                    !s;
+                  const isPdfSource = (s?: string): boolean => {
+                    if (!s) return true;
+                    // Any backend label that starts with `cfr` (e.g. `cfr`,
+                    // `cfr-section`, `cfr-part`, `cfr-page`) routes through
+                    // the backend's PDF proxy. Defense in depth: if backend
+                    // ever drops the `-section`/`-part` suffix we still
+                    // render via PdfCanvas instead of an iframe that would
+                    // CORS-block on ecfr.gov.
+                    if (s.startsWith('cfr')) return true;
+                    return (
+                      s === 'ac' ||
+                      s === 'faa-catalog' || // backend's actual label for cached ACs
+                      s === 'faa-form' ||
+                      s === 'fr-doc' ||
+                      s === 'upload'
+                    );
+                  };
                   const renderPdf = isPdfSource(active.source);
+                  if (renderPdf) {
+                    // PDF branch: wrap the PdfCanvas in a track/sizing/visual
+                    // trio so a CSS transform scales the rendered pages without
+                    // re-rasterising them on every zoom tick. The sizing
+                    // wrapper reserves the scaled layout box, so the outer
+                    // scroll wrapper sees the true extent and shows ONE pair
+                    // of scrollbars (vertical + horizontal at zoom > 1).
+                    // Mirrors Marginalia's canvas pattern (Marginalia.tsx
+                    // ~lines 685-748). getBoundingClientRect()/getClientRects()
+                    // inside the scaled subtree return visually-scaled rects,
+                    // so selection-capture math in PdfCanvas continues to
+                    // work without any per-zoom adjustment.
+                    return (
+                      <div
+                        style={{
+                          minWidth: '100%',
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: pdfW * zoom,
+                            height: framePaintHeight * zoom,
+                            position: 'relative',
+                            flexShrink: 0,
+                            transition:
+                              'width 280ms cubic-bezier(.2,.8,.2,1), height 280ms cubic-bezier(.2,.8,.2,1)',
+                          }}
+                        >
+                          <div
+                            style={{
+                              transform: `scale(${zoom})`,
+                              transformOrigin: 'top left',
+                              transition: 'transform 280ms cubic-bezier(.2,.8,.2,1)',
+                              width: pdfW,
+                              position: 'absolute',
+                              top: 0,
+                              left: 0,
+                            }}
+                          >
+                            <div
+                              ref={drawerFrameRef}
+                              style={{
+                                width: pdfW,
+                                boxShadow: T.dark
+                                  ? '0 12px 40px rgba(0,0,0,.5)'
+                                  : '0 12px 40px rgba(20,30,60,.12)',
+                                border: `1px solid ${T.rule}`,
+                                background: T.dark ? 'oklch(0.93 0.005 80)' : 'white',
+                              }}
+                            >
+                              <PdfCanvas
+                                key={active.id}
+                                url={resolveUrl(active)}
+                                width={pdfW}
+                                T={T}
+                                onSelectionChange={(s) =>
+                                  setRefSelection(s ? { text: s.text } : null)
+                                }
+                                scrollToText={
+                                  scrollToText && active.id === activeId ? scrollToText : null
+                                }
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  }
                   return (
                     <div
                       style={{
@@ -972,20 +1191,6 @@ export function CitationDrawer({
                         border: `1px solid ${T.rule}`,
                       }}
                     >
-                      {renderPdf ? (
-                        <PdfCanvas
-                          key={active.id}
-                          url={resolveUrl(active)}
-                          width={pdfW}
-                          T={T}
-                          onSelectionChange={(s) =>
-                            setRefSelection(s ? { text: s.text } : null)
-                          }
-                          scrollToText={
-                            scrollToText && active.id === activeId ? scrollToText : null
-                          }
-                        />
-                      ) : (
                         <div
                           style={{
                             background: T.surface,
@@ -1034,7 +1239,6 @@ export function CitationDrawer({
                             }}
                           />
                         </div>
-                      )}
                     </div>
                   );
                 })()}

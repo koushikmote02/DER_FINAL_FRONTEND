@@ -114,6 +114,25 @@ function bodyPreview(body: unknown, isMultipart: boolean): string {
   }
 }
 
+/**
+ * In dev, React StrictMode double-mounts effects, which aborts the first
+ * in-flight request on cleanup. Those aborts are intentional teardown —
+ * not failures — so they shouldn't pollute the console with ✕ logs.
+ *
+ * Detects both shapes the runtime throws:
+ *   - `DOMException` with `name === 'AbortError'`
+ *   - `TypeError` whose message includes "signal is aborted" (some
+ *     polyfills / Safari surface aborts as TypeError instead of DOMException)
+ */
+function isAbortError(err: unknown): boolean {
+  if (err instanceof DOMException && err.name === 'AbortError') return true;
+  if (err instanceof Error) {
+    if (err.name === 'AbortError') return true;
+    if (err.message.includes('signal is aborted')) return true;
+  }
+  return false;
+}
+
 export async function api<T = unknown>(path: string, init: ApiInit = {}): Promise<T> {
   const { json, auth, headers, body, method, ...rest } = init;
 
@@ -151,6 +170,13 @@ export async function api<T = unknown>(path: string, init: ApiInit = {}): Promis
     });
   } catch (err) {
     const ms = Math.round(performance.now() - t0);
+    // StrictMode-driven aborts on effect cleanup aren't failures. Rethrow
+    // so callers' own abort guards still take the cancel path, but skip
+    // the ✕ log to keep the dev console clean.
+    if (isAbortError(err)) {
+      log.debug(`⊘ ${reqId} ${finalMethod} ${url} aborted (${ms}ms)`);
+      throw err;
+    }
     const msg = err instanceof Error ? err.message : 'Network error';
     log.error(`✕ ${reqId} ${finalMethod} ${url} — ${msg} (${ms}ms)`);
     throw new ApiError(0, `Network: ${msg}`);
@@ -186,6 +212,10 @@ export async function apiUpload<T = unknown>(path: string, formData: FormData): 
     res = await fetch(url, { method: 'POST', headers, body: formData });
   } catch (err) {
     const ms = Math.round(performance.now() - t0);
+    if (isAbortError(err)) {
+      log.debug(`⊘ ${reqId} POST ${url} aborted (${ms}ms)`);
+      throw err;
+    }
     const msg = err instanceof Error ? err.message : 'Network error';
     log.error(`✕ ${reqId} POST ${url} — ${msg} (${ms}ms)`);
     throw new ApiError(0, `Network: ${msg}`);

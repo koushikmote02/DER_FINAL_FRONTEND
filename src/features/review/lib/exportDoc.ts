@@ -5,8 +5,17 @@
  * when backend export endpoint is wired in.
  */
 
-import { DECISION_BAND } from '../constants';
 import type { CitationEntry, NoteEntry, ReviewEntry } from '../types';
+
+/** Word-safe palette per decision. `.doc` rendering does NOT support oklch()
+ *  or modern color functions, so we keep hex/named values here even though
+ *  the in-app DECISION_BAND uses oklch for the canvas. */
+const DECISION_EXPORT = {
+  approve: { stroke: '#2f9b4d', fill: '#d6f0dc', label: 'Approved' },
+  reject:  { stroke: '#c0392b', fill: '#fadbd8', label: 'Rejected' },
+  hold:    { stroke: '#b88600', fill: '#fff3bf', label: 'On hold' },
+  pending: { stroke: '#888888', fill: '#eeeeee', label: 'Pending' },
+} as const;
 
 interface ExportInput {
   projectName: string;
@@ -23,6 +32,15 @@ function escape(s: string): string {
     .replace(/"/g, '&quot;');
 }
 
+/** Strip directory prefix so the export shows just the filename, matching
+ *  the tracker / drawer treatment. Falls back to the original string if no
+ *  separator is present. */
+function basename(p: string | undefined | null): string {
+  if (!p) return '';
+  const parts = String(p).split('/');
+  return parts[parts.length - 1] ?? p;
+}
+
 function fmtDate(iso: string): string {
   const d = new Date(iso);
   return Number.isNaN(d.getTime())
@@ -37,27 +55,30 @@ function fmtDate(iso: string): string {
 }
 
 function citationBlock(c: CitationEntry, idx: number): string {
-  const tone = c.decision ? DECISION_BAND[c.decision] : { stroke: '#888', label: 'Pending' };
+  const tone = c.decision ? DECISION_EXPORT[c.decision] : DECISION_EXPORT.pending;
   const refs = c.refs
     .map(
       (r) => `
-        <div style="margin-top:6px; padding-left:12px; border-left:2px dotted #aaa;">
-          <div style="font-family:'Consolas',monospace; font-size:10px; color:#666;">
-            ${escape(r.fromName)}${r.page ? ` · p.${r.page}` : ''}
+        <div style="margin-top:8px; padding:8px 12px; border-left:2px solid ${tone.stroke}; background:#fafafa;">
+          <div style="font-family:'Consolas',monospace; font-size:10px; color:#666; letter-spacing:.06em; text-transform:uppercase;">
+            Cited from · ${escape(r.fromName)}${r.page ? ` · p.${r.page}` : ''}
           </div>
-          <div style="font-style:italic; font-size:13px; color:#222;">"${escape(r.text)}"</div>
+          <div style="margin-top:4px; font-style:italic; font-size:13px; color:#222;">&ldquo;${escape(r.text)}&rdquo;</div>
         </div>`,
     )
     .join('');
   return `
-    <div style="margin-top:18px; padding-left:14px; border-left:3px solid ${tone.stroke};">
-      <div style="font-family:'Consolas',monospace; font-size:10px; color:${tone.stroke}; letter-spacing:.08em; text-transform:uppercase;">
-        ${idx}. ${escape(tone.label)} · ${escape(c.fileName)}${c.page ? ` · p.${c.page}` : ''} · ${fmtDate(c.createdAt)}
+    <div style="margin-top:18px; margin-bottom:14px; padding:12px 14px; border:1px solid ${tone.stroke}; border-left:4px solid ${tone.stroke}; background:${tone.fill}; border-radius:4px;">
+      <div style="font-family:'Consolas',monospace; font-size:10px; color:${tone.stroke}; letter-spacing:.1em; text-transform:uppercase; font-weight:bold;">
+        ${idx}. ${escape(tone.label)} &middot; ${escape(basename(c.fileName))}${c.page ? ` &middot; p.${c.page}` : ''} &middot; ${fmtDate(c.createdAt)}
       </div>
-      <div style="margin-top:6px; font-style:italic; font-size:13.5px; color:#1f1f1f;">
-        "${escape(c.sourceText)}"
+      <div style="margin-top:8px; font-family:'Consolas',monospace; font-size:9.5px; color:#888; letter-spacing:.12em; text-transform:uppercase;">
+        Source text (highlighted)
       </div>
-      ${refs ? `<div style="margin-top:8px; font-family:'Consolas',monospace; font-size:9.5px; color:#888; letter-spacing:.12em; text-transform:uppercase;">Cited from</div>${refs}` : ''}
+      <div style="margin-top:4px; font-size:13.5px; color:#1f1f1f; line-height:1.55;">
+        <span style="background-color:${tone.fill}; padding:1px 4px; border-radius:2px;">${escape(c.sourceText)}</span>
+      </div>
+      ${refs}
     </div>`;
 }
 
@@ -65,7 +86,7 @@ function noteBlock(n: NoteEntry, idx: number): string {
   return `
     <div style="margin-top:14px; padding:10px 14px; border:1px solid #e6c869; background:#fffbe6; border-radius:4px;">
       <div style="font-family:'Consolas',monospace; font-size:10px; color:#a07b00; letter-spacing:.1em; text-transform:uppercase;">
-        Note ${idx}${n.fileName ? ` · ${escape(n.fileName)}` : ''} · ${fmtDate(n.createdAt)}
+        Note ${idx}${n.fileName ? ` · ${escape(basename(n.fileName))}` : ''} · ${fmtDate(n.createdAt)}
       </div>
       <div style="margin-top:6px; font-size:13.5px; color:#3a2a00; white-space:pre-wrap;">${escape(n.text)}</div>
     </div>`;
@@ -86,9 +107,9 @@ function summary(entries: ReadonlyArray<ReviewEntry>): string {
   }
   return `
     <div style="margin-top:8px; font-size:13px; color:#444;">
-      <strong style="color:${DECISION_BAND.approve.stroke}">${approve} approved</strong>,
-      <strong style="color:${DECISION_BAND.reject.stroke}">${reject} rejected</strong>,
-      <strong style="color:${DECISION_BAND.hold.stroke}">${hold} on hold</strong>,
+      <strong style="color:${DECISION_EXPORT.approve.stroke}">${approve} approved</strong>,
+      <strong style="color:${DECISION_EXPORT.reject.stroke}">${reject} rejected</strong>,
+      <strong style="color:${DECISION_EXPORT.hold.stroke}">${hold} on hold</strong>,
       ${pending} pending,
       ${notes} note${notes === 1 ? '' : 's'}.
     </div>`;

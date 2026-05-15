@@ -157,6 +157,23 @@ export function acPdfUrl(ac: string, token: string | null): string {
   return `${BASE_URL}/forms/find?ac=${encodeURIComponent(ac)}${t}`;
 }
 
+/**
+ * Backend-cached CFR Part PDF endpoint. Pass either a part code (`"25"`) or
+ * a section citation (`"25.1309"`); backend infers the part from the
+ * section. Title defaults to 14 (FAA aviation). Token in query because
+ * `<embed>` cannot send Authorization headers; PDF.js can but the same URL
+ * works for both.
+ */
+export function cfrPdfUrl(
+  ident: string,
+  token: string | null,
+  title: number = 14,
+): string {
+  const t = token ? `&token=${encodeURIComponent(token)}` : '';
+  const key = ident.includes('.') ? 'section' : 'part';
+  return `${BASE_URL}/external/cfr/pdf?title=${title}&${key}=${encodeURIComponent(ident)}${t}`;
+}
+
 export interface FrSearchResult {
   document_number: string;
   title: string;
@@ -232,6 +249,11 @@ export interface UnifiedCfrHit {
   label: string;
   date?: string;
   ecfrXmlUrl?: string;
+  /** Backend-cached CFR Part PDF endpoint (e.g.
+   *  `/api/external/cfr/pdf?title=14&part=25`). Present once the lazy
+   *  govinfo cache is warm. Accepts `&token=<jwt>` since iframes / embeds
+   *  can't send Authorization headers. */
+  pdfUrl?: string;
 }
 
 export interface UnifiedSearchResponse {

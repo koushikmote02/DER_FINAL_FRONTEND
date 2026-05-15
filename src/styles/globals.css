@@ -159,3 +159,24 @@ textarea {
     transform: rotate(360deg);
   }
 }
+
+/* Visible thin scrollbar on the citation drawer tab row so users get an
+ * explicit slider affordance for navigating many tabs. Default browser
+ * styling is too thin / hidden on macOS; we force a 8px chrome-style bar. */
+.tab-row-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(120, 130, 150, 0.55) transparent;
+}
+.tab-row-scroll::-webkit-scrollbar {
+  height: 8px;
+}
+.tab-row-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.tab-row-scroll::-webkit-scrollbar-thumb {
+  background: rgba(120, 130, 150, 0.55);
+  border-radius: 999px;
+}
+.tab-row-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(120, 130, 150, 0.85);
+}
