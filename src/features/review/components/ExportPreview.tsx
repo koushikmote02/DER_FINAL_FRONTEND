@@ -168,11 +168,13 @@ export function ExportPreview({
             background: T.bg,
             display: 'flex',
             justifyContent: 'center',
+            alignItems: 'flex-start',
           }}
         >
           <div
             style={{
               width: 620,
+              flexShrink: 0,
               background: T.dark ? 'oklch(0.93 0.005 80)' : 'white',
               color: '#222',
               padding: '46px 56px',
