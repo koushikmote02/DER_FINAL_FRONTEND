@@ -55,8 +55,8 @@ function fmtDate(iso: string): string {
 }
 
 function citationBlock(c: CitationEntry, idx: number): string {
-  const tone = c.decision ? DECISION_EXPORT[c.decision] : DECISION_EXPORT.pending;
-  const refs = c.refs
+  const tone = (c.decision && DECISION_EXPORT[c.decision]) || DECISION_EXPORT.pending;
+  const refs = (c.refs ?? [])
     .map(
       (r) => `
         <div style="margin-top:8px; padding:8px 12px; border-left:2px solid ${tone.stroke}; background:#fafafa;">

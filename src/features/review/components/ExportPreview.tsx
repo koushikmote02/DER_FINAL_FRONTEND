@@ -259,10 +259,12 @@ export function ExportPreview({
                   </div>
                 )}
                 {sortedCitations.map((c, i) => {
-                  const tone = c.decision
-                    ? DECISION_BAND[c.decision]
-                    : { stroke: '#888', label: 'Pending' };
+                  const tone = (c.decision && DECISION_BAND[c.decision]) || {
+                    stroke: '#888',
+                    label: 'Pending',
+                  };
                   const decisionKey = c.decision ?? 'pending';
+                  const refs = c.refs ?? [];
                   return (
                     <div
                       key={c.id}
@@ -312,7 +314,7 @@ export function ExportPreview({
                           {c.sourceText}
                         </span>
                       </p>
-                      {c.refs.length > 0 && (
+                      {refs.length > 0 && (
                         <div
                           style={{
                             marginTop: 8,
@@ -332,7 +334,7 @@ export function ExportPreview({
                           >
                             Cited from
                           </div>
-                          {c.refs.map((r, j) => (
+                          {refs.map((r, j) => (
                             <div key={j} style={{ marginTop: 6 }}>
                               <div
                                 style={{
