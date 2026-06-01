@@ -158,6 +158,53 @@ export function acPdfUrl(ac: string, token: string | null): string {
 }
 
 /**
+ * One change-level edition of an AC, as listed by the FAA detail page.
+ * `highChange` is the highest change number folded in (the "1 thru N" N), not
+ * a calendar year — the FAA doesn't stamp years on the detail page, so the UI
+ * must surface "changes 1 thru N", never "20NN edition".
+ */
+export interface AcEdition {
+  /** e.g. "AC 27-1B with changes 1 thru 9 included". */
+  label: string;
+  highChange: number | null;
+  /** True for the most-recent edition (first in the returned list). */
+  latest: boolean;
+  /** Backend proxy path (`/api/forms/find?ac=...&edition=...`). Reconstruct
+   *  the embed URL via `acEditionPdfUrl` rather than using this directly — it
+   *  bakes in `/api` and would miss a `VITE_API_URL` cross-origin override. */
+  url: string;
+  /** Raw faa.gov PDF URL for this edition. */
+  sourceUrl: string;
+}
+
+/**
+ * List the change-level editions the FAA keeps for an AC, newest first. Many
+ * ACs return a single edition (no back-editions) — callers should hide the
+ * picker unless `length > 1`. `ac` is the same value passed to `acPdfUrl`
+ * (`reg.code ?? reg.name`).
+ */
+export async function fetchAcEditions(ac: string, signal?: AbortSignal): Promise<AcEdition[]> {
+  const data = await api<{ editions: AcEdition[] }>(
+    `/forms/editions?ac=${encodeURIComponent(ac)}`,
+    { signal },
+  );
+  return data.editions;
+}
+
+/**
+ * Backend-proxied PDF URL for a specific AC edition. Built from `BASE_URL` +
+ * the edition's raw faa.gov `sourceUrl` (the `edition` param), so it honors a
+ * `VITE_API_URL` override the same way `acPdfUrl` does. Token in query for
+ * `<embed>` parity; PdfCanvas also sends it as a header.
+ */
+export function acEditionPdfUrl(ac: string, edition: AcEdition, token: string | null): string {
+  const t = token ? `&token=${encodeURIComponent(token)}` : '';
+  return `${BASE_URL}/forms/find?ac=${encodeURIComponent(ac)}&edition=${encodeURIComponent(
+    edition.sourceUrl,
+  )}${t}`;
+}
+
+/**
  * Backend-cached CFR Part PDF endpoint. Pass either a part code (`"25"`) or
  * a section citation (`"25.1309"`); backend infers the part from the
  * section. Title defaults to 14 (FAA aviation). Token in query because

@@ -12,6 +12,7 @@
     "format": "prettier --write \"src/**/*.{ts,tsx,css}\""
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.106.2",
     "mammoth": "1.8.0",
     "pdfjs-dist": "3.11.174",
     "react": "18.3.1",

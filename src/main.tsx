@@ -3,7 +3,6 @@ import { createRoot } from 'react-dom/client';
 
 import './styles/globals.css';
 import { App } from './app/App';
-import { bootstrapAuth } from './app/auth/bootstrap';
 
 // PDF.js logs internal-renderer notices directly via console.warn / console.log
 // for features it doesn't fully implement (Knockout groups) and for transient
@@ -33,8 +32,6 @@ console.log = (...args: unknown[]): void => {
   }
   _origLog(...args);
 };
-
-bootstrapAuth();
 
 const rootEl = document.getElementById('root');
 if (!rootEl) throw new Error('Root element #root not found in index.html');

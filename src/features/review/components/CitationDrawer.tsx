@@ -4,9 +4,12 @@ import { getToken } from '@shared/lib/api';
 import type { ThemeTokens } from '@shared/index';
 
 import {
+  acEditionPdfUrl,
   acPdfUrl,
   cfrPdfUrl,
+  fetchAcEditions,
   searchUnified,
+  type AcEdition,
   type AttachRegulationInput,
   type AttachRegulationKind,
   type UnifiedSearchResponse,
@@ -102,6 +105,19 @@ export function CitationDrawer({
   // ResizeObserver below updates it on first paint and any subsequent reflow
   // (tab swap, PDF.js late page renders, etc.).
   const [framePaintHeight, setFramePaintHeight] = useState<number>(800);
+
+  // AC back-edition picker. `editions` is lazily fetched the first time an AC
+  // tab activates; null while unfetched/failed. `editionUrl` is the proxy URL
+  // of a user-chosen back-edition (null = newest, the `acPdfUrl` default).
+  // Both reset on every tab switch so a back-edition chosen on one AC can't
+  // leak onto the next.
+  const [editions, setEditions] = useState<AcEdition[] | null>(null);
+  const [editionUrl, setEditionUrl] = useState<string | null>(null);
+
+  /** Backend labels cached ACs `faa-catalog` (the catalog the URL resolved
+   *  against) rather than the documented `ac`. Treat both the same — match
+   *  via `string` so the untyped `faa-catalog` label doesn't trip TS. */
+  const isAcSource = (s?: string): boolean => s === 'ac' || s === 'faa-catalog';
 
   /** Map the unified-search detected/kind values to the attach endpoint's
    *  `kind` enum. Returns null when there's nothing to attach (eCFR HTML,
@@ -264,6 +280,28 @@ export function CitationDrawer({
   }, [dragging, maxWidth, onWidthChange]);
 
   const active = regulations.find((r) => r.id === activeId) ?? null;
+
+  // Lazy-fetch the AC's back-editions when an AC tab activates; reset the
+  // picker on every tab switch. Non-AC tabs clear both and skip the fetch.
+  // The abort guard drops a stale in-flight list when the user switches tabs
+  // before it resolves. A failed/empty fetch leaves `editions` null → no
+  // picker, default-latest behavior preserved.
+  useEffect(() => {
+    setEditionUrl(null);
+    setEditions(null);
+    if (!active || !isAcSource(active.source)) return;
+    const ac = active.code ?? active.name;
+    const ctrl = new AbortController();
+    fetchAcEditions(ac, ctrl.signal)
+      .then((eds) => {
+        if (!ctrl.signal.aborted) setEditions(eds);
+      })
+      .catch(() => {
+        /* network/abort — leave picker hidden, fall back to latest */
+      });
+    return (): void => ctrl.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active?.id]);
 
   const [uploading, setUploading] = useState(false);
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>): Promise<void> => {
@@ -1032,6 +1070,61 @@ export function CitationDrawer({
                 )}
               </div>
 
+              {active && isAcSource(active.source) && editions && editions.length > 1 && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '7px 22px',
+                    borderBottom: `1px solid ${T.rule}`,
+                    background: T.surface,
+                  }}
+                >
+                  <span
+                    style={{
+                      fontFamily: T.mono,
+                      fontSize: 8,
+                      letterSpacing: '.22em',
+                      color: T.faint,
+                      textTransform: 'uppercase',
+                      flexShrink: 0,
+                    }}
+                  >
+                    Edition
+                  </span>
+                  <select
+                    value={editionUrl ?? ''}
+                    onChange={(e) => setEditionUrl(e.target.value || null)}
+                    title="Earlier change-level editions the FAA keeps for this AC. Labels are change levels (&ldquo;1 thru N&rdquo;), not calendar years."
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      border: `1px solid ${T.rule}`,
+                      borderRadius: 6,
+                      background: T.bg,
+                      color: T.ink,
+                      fontFamily: T.mono,
+                      fontSize: 11,
+                      padding: '4px 8px',
+                      cursor: 'pointer',
+                      outline: 'none',
+                    }}
+                  >
+                    <option value="">Latest · {editions[0]!.label}</option>
+                    {editions.map((ed) => (
+                      <option
+                        key={ed.sourceUrl}
+                        value={acEditionPdfUrl(active.code ?? active.name, ed, getToken())}
+                      >
+                        {ed.label}
+                        {ed.latest ? ' (current)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div
                 style={{
                   flex: 1,
@@ -1059,6 +1152,8 @@ export function CitationDrawer({
                     // TS's union-narrowing on the false branch.
                     const src = reg.source as string | undefined;
                     if (src === 'ac' || src === 'faa-catalog') {
+                      // User picked a back-edition from the picker above.
+                      if (editionUrl) return editionUrl;
                       return acPdfUrl(reg.code ?? reg.name, getToken());
                     }
                     if (src && src.startsWith('cfr')) {
