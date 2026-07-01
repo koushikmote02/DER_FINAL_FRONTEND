@@ -13,6 +13,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -40,6 +41,10 @@ const AuthContext = createContext<AuthState | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }): JSX.Element {
   const [loading, setLoading] = useState(true);
   const [session, setSession] = useState<Session | null>(null);
+  // Tracks whether we currently hold a session, so the auth listener can tell a
+  // FRESH sign-in (no session → session) apart from a token refresh or a
+  // cross-tab `SIGNED_IN` re-fire while already logged in.
+  const hadSessionRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -49,6 +54,7 @@ export function AuthProvider({ children }: { children: ReactNode }): JSX.Element
       .getSession()
       .then(({ data }) => {
         if (!active) return;
+        hadSessionRef.current = !!data.session;
         setSession(data.session);
         setToken(data.session?.access_token ?? null);
         setLoading(false);
@@ -59,9 +65,29 @@ export function AuthProvider({ children }: { children: ReactNode }): JSX.Element
       });
 
     // Keep token in sync across sign-in / sign-out / TOKEN_REFRESHED.
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, next) => {
+    const { data: sub } = supabase.auth.onAuthStateChange((event, next) => {
+      const wasSignedOut = !hadSessionRef.current;
+      hadSessionRef.current = !!next;
       setSession(next);
       setToken(next?.access_token ?? null);
+
+      // On an actual sign-in (login form or sign-up auto-login), always land on
+      // Home — never a stale deep-link URL (e.g. /review/:id) the tab still had
+      // open. Gate swaps in <BrowserRouter> on the render this schedules, so
+      // rewriting the URL here (synchronously, before that mount) makes the
+      // router initialize at "/". Guarded by `wasSignedOut` so a token refresh
+      // or a cross-tab SIGNED_IN re-fire never yanks an active user back home,
+      // and scoped to the SIGNED_IN event so a reload (INITIAL_SESSION) keeps
+      // its deep link.
+      if (
+        event === 'SIGNED_IN' &&
+        wasSignedOut &&
+        next &&
+        typeof window !== 'undefined' &&
+        window.location.pathname !== '/'
+      ) {
+        window.history.replaceState(null, '', '/');
+      }
     });
 
     return () => {

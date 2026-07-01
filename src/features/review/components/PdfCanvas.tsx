@@ -38,6 +38,10 @@ export function PdfCanvas({
   onReady,
 }: Props): JSX.Element {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  // Holds the active pdf.js document so the cleanup can `.destroy()` it — without
+  // this, switching files/zoom leaks the worker + all page canvases, which is
+  // how the tab climbs into the multi-GB range.
+  const pdfRef = useRef<{ destroy?: () => unknown } | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
 
   // Keep a ref to onReady so the render effect (which depends only on url/width)
@@ -62,7 +66,11 @@ export function PdfCanvas({
           : { url };
         const pdf = await lib.getDocument(params).promise;
         if (cancelled) return;
-        const dpr = window.devicePixelRatio || 1;
+        pdfRef.current = pdf;
+        // Cap device-pixel-ratio at 1. Each page is a full canvas and large CFR
+        // parts run to hundreds of pages; at retina dpr=2 that is ~4x the pixel
+        // memory (a 500-page part ≈ 2 GB). dpr=1 stays readable and bounded.
+        const dpr = 1;
         for (let i = 1; i <= pdf.numPages; i++) {
           if (cancelled) return;
           const page = await pdf.getPage(i);
@@ -134,6 +142,22 @@ export function PdfCanvas({
 
     return (): void => {
       cancelled = true;
+      // Free pdf.js worker memory + the page canvases so they don't accumulate
+      // across file/zoom switches (the main source of multi-GB tab memory).
+      try {
+        pdfRef.current?.destroy?.();
+      } catch {
+        /* ignore */
+      }
+      pdfRef.current = null;
+      const c = containerRef.current;
+      if (c) {
+        c.querySelectorAll('canvas').forEach((cv) => {
+          cv.width = 0;
+          cv.height = 0;
+        });
+        c.innerHTML = '';
+      }
     };
   }, [url, width]);
 

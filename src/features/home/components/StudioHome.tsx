@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { formatToday, useIsMobileDevice, useViewport, type Theme } from '@shared/index';
+import { useAuth } from '@app/auth/AuthProvider';
 
 import { touchProject } from '../api';
 import { useProjectFilter, type Filter } from '../hooks/useProjectFilter';
@@ -29,12 +30,16 @@ export function StudioHome({ theme = 'light' }: Props): JSX.Element {
   const navigate = useNavigate();
   const { isMobile, isTablet } = useViewport();
   const isMobileDevice = useIsMobileDevice();
+  const { signOut, user } = useAuth();
 
   const [hoverHero, setHoverHero] = useState<'new' | 'graph' | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [hoverNode, setHoverNode] = useState<string | null>(null);
   const [comingSoon, setComingSoon] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const accountBtnRef = useRef<HTMLButtonElement | null>(null);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
 
   const upload = useUpload();
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -51,6 +56,27 @@ export function StudioHome({ theme = 'light' }: Props): JSX.Element {
   useEffect(() => {
     if (!isMobileDevice) setMenuOpen(false);
   }, [isMobileDevice]);
+
+  // Account dropdown: dismiss on outside click or Esc.
+  useEffect(() => {
+    if (!accountOpen) return;
+    const onDown = (e: MouseEvent): void => {
+      const t = e.target as Node | null;
+      if (!t) return;
+      if (accountMenuRef.current?.contains(t)) return;
+      if (accountBtnRef.current?.contains(t)) return;
+      setAccountOpen(false);
+    };
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setAccountOpen(false);
+    };
+    document.addEventListener('mousedown', onDown, true);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown, true);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [accountOpen]);
 
   useEffect(() => {
     if (!comingSoon) return;
@@ -91,6 +117,29 @@ export function StudioHome({ theme = 'light' }: Props): JSX.Element {
   const muted = dark ? 'oklch(0.62 0.005 250)' : 'oklch(0.45 0.01 250)';
   const rule = dark ? 'oklch(0.26 0.005 250)' : 'oklch(0.90 0.005 250)';
   const accent = 'oklch(0.55 0.16 255)';
+
+  // Identity derived from the Supabase session: prefer the name set at sign-up,
+  // fall back to the email's local part, then a neutral greeting.
+  const displayName =
+    ((user?.user_metadata?.name as string | undefined) ?? '').trim() ||
+    (user?.email ? user.email.split('@')[0] : '') ||
+    'there';
+  const greetName = displayName.charAt(0).toUpperCase() + displayName.slice(1);
+  const accountEmail = user?.email ?? '';
+  const avatarInitial = (greetName || accountEmail || '?').charAt(0).toUpperCase();
+
+  const accountMenuItemStyle = {
+    display: 'block',
+    width: '100%',
+    textAlign: 'left' as const,
+    border: 0,
+    background: 'transparent',
+    padding: '10px 14px',
+    fontFamily: "'Montserrat', sans-serif",
+    fontSize: 13,
+    color: ink,
+    cursor: 'pointer' as const,
+  };
 
   return (
     <div
@@ -217,23 +266,124 @@ export function StudioHome({ theme = 'light' }: Props): JSX.Element {
               ⌘K
             </span>
           </div>
-          <div
-            style={{
-              width: 32,
-              height: 32,
-              borderRadius: '50%',
-              background: 'linear-gradient(135deg, oklch(0.7 0.14 70), oklch(0.55 0.16 25))',
-              color: 'white',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontWeight: 600,
-              fontSize: 13,
-              userSelect: 'none',
-              WebkitUserSelect: 'none',
-            }}
-          >
-            m
+          <div style={{ position: 'relative' }}>
+            <button
+              ref={accountBtnRef}
+              type="button"
+              onClick={() => setAccountOpen((o) => !o)}
+              aria-label="Account menu"
+              aria-haspopup="menu"
+              aria-expanded={accountOpen}
+              title={accountEmail || 'Account'}
+              style={{
+                width: 32,
+                height: 32,
+                borderRadius: '50%',
+                border: accountOpen ? `2px solid ${ink}` : 0,
+                padding: 0,
+                background: 'linear-gradient(135deg, oklch(0.7 0.14 70), oklch(0.55 0.16 25))',
+                color: 'white',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontWeight: 600,
+                fontSize: 13,
+                cursor: 'pointer',
+                userSelect: 'none',
+                WebkitUserSelect: 'none',
+              }}
+            >
+              {avatarInitial}
+            </button>
+            {accountOpen && (
+              <div
+                ref={accountMenuRef}
+                role="menu"
+                style={{
+                  position: 'absolute',
+                  top: 'calc(100% + 8px)',
+                  right: 0,
+                  minWidth: 220,
+                  background: surface,
+                  border: `1px solid ${rule}`,
+                  borderRadius: 10,
+                  boxShadow: dark
+                    ? '0 12px 32px rgba(0,0,0,.5)'
+                    : '0 12px 32px rgba(40,60,120,.14)',
+                  zIndex: 200,
+                  overflow: 'hidden',
+                }}
+              >
+                <div style={{ padding: '12px 14px', borderBottom: `1px solid ${rule}` }}>
+                  <div
+                    style={{
+                      fontFamily: "'Montserrat', sans-serif",
+                      fontSize: 13,
+                      fontWeight: 600,
+                      color: ink,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {greetName}
+                  </div>
+                  {accountEmail && (
+                    <div
+                      style={{
+                        marginTop: 2,
+                        fontFamily: "'JetBrains Mono', monospace",
+                        fontSize: 11,
+                        color: muted,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {accountEmail}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAccountOpen(false);
+                    setComingSoon('Account settings');
+                  }}
+                  style={accountMenuItemStyle}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.background = dark
+                      ? 'oklch(0.22 0.005 250)'
+                      : 'oklch(0.96 0.005 250)';
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.background = 'transparent';
+                  }}
+                >
+                  Account settings
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAccountOpen(false);
+                    void signOut();
+                  }}
+                  style={{ ...accountMenuItemStyle, color: 'oklch(0.55 0.18 25)' }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.background = dark
+                      ? 'oklch(0.24 0.04 25)'
+                      : 'oklch(0.96 0.03 25)';
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.background = 'transparent';
+                  }}
+                >
+                  Sign out
+                </button>
+              </div>
+            )}
           </div>
           {isMobileDevice && (
             <button
@@ -411,7 +561,7 @@ export function StudioHome({ theme = 'light' }: Props): JSX.Element {
                   fontWeight: 500,
                 }}
               >
-                Mira
+                {greetName}
               </span>
               .
             </div>

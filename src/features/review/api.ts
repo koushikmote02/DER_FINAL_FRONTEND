@@ -151,10 +151,17 @@ export function detachProjectRegulation(
 
 // ── External search ────────────────────────────────────────────────────────────
 
-/** Backend-proxied AC PDF URL for direct PDF.js / embed consumption. */
-export function acPdfUrl(ac: string, token: string | null): string {
+/** Backend-proxied AC PDF URL for direct PDF.js / embed consumption.
+ *  When `opts.asOf` (YYYY-MM-DD) is set the backend serves the AC revision in
+ *  force on that date instead of the latest. */
+export function acPdfUrl(
+  ac: string,
+  token: string | null,
+  opts?: { asOf?: string },
+): string {
   const t = token ? `&token=${encodeURIComponent(token)}` : '';
-  return `${BASE_URL}/forms/find?ac=${encodeURIComponent(ac)}${t}`;
+  const a = opts?.asOf ? `&as_of=${encodeURIComponent(opts.asOf)}` : '';
+  return `${BASE_URL}/forms/find?ac=${encodeURIComponent(ac)}${a}${t}`;
 }
 
 /**
@@ -178,17 +185,42 @@ export interface AcEdition {
 }
 
 /**
+ * Result of {@link fetchAcEditions}. `editions` is the newest-first list; the
+ * top-level point-in-time fields are present only when `as_of` was passed and
+ * the backend resolved (or attempted to resolve) a historical revision:
+ *  - `asOf`        — the date echoed back (the requested as-of).
+ *  - `revision`    — the AC revision in force on that date (e.g. "AC 27-1B Chg 9").
+ *  - `date`        — the publication/effective date of that revision.
+ *  - `asOfResolved`— false when the backend fell back to the latest edition
+ *                    because no historical revision matched the date.
+ */
+export interface AcEditionsResult {
+  editions: AcEdition[];
+  asOf?: string;
+  revision?: string;
+  date?: string;
+  asOfResolved?: boolean;
+}
+
+/**
  * List the change-level editions the FAA keeps for an AC, newest first. Many
  * ACs return a single edition (no back-editions) — callers should hide the
  * picker unless `length > 1`. `ac` is the same value passed to `acPdfUrl`
  * (`reg.code ?? reg.name`).
+ *
+ * When `opts.asOf` (YYYY-MM-DD) is set the backend resolves the revision in
+ * force on that date and echoes point-in-time metadata at the top level (see
+ * {@link AcEditionsResult}). Signature is `(ac, opts?, signal?)` so existing
+ * two-arg `fetchAcEditions(ac, signal)` call sites must move the signal to the
+ * third slot.
  */
-export async function fetchAcEditions(ac: string, signal?: AbortSignal): Promise<AcEdition[]> {
-  const data = await api<{ editions: AcEdition[] }>(
-    `/forms/editions?ac=${encodeURIComponent(ac)}`,
-    { signal },
-  );
-  return data.editions;
+export async function fetchAcEditions(
+  ac: string,
+  opts?: { asOf?: string },
+  signal?: AbortSignal,
+): Promise<AcEditionsResult> {
+  const a = opts?.asOf ? `&as_of=${encodeURIComponent(opts.asOf)}` : '';
+  return api<AcEditionsResult>(`/forms/editions?ac=${encodeURIComponent(ac)}${a}`, { signal });
 }
 
 /**
@@ -197,11 +229,17 @@ export async function fetchAcEditions(ac: string, signal?: AbortSignal): Promise
  * `VITE_API_URL` override the same way `acPdfUrl` does. Token in query for
  * `<embed>` parity; PdfCanvas also sends it as a header.
  */
-export function acEditionPdfUrl(ac: string, edition: AcEdition, token: string | null): string {
+export function acEditionPdfUrl(
+  ac: string,
+  edition: AcEdition,
+  token: string | null,
+  opts?: { asOf?: string },
+): string {
   const t = token ? `&token=${encodeURIComponent(token)}` : '';
+  const a = opts?.asOf ? `&as_of=${encodeURIComponent(opts.asOf)}` : '';
   return `${BASE_URL}/forms/find?ac=${encodeURIComponent(ac)}&edition=${encodeURIComponent(
     edition.sourceUrl,
-  )}${t}`;
+  )}${a}${t}`;
 }
 
 /**
@@ -210,15 +248,20 @@ export function acEditionPdfUrl(ac: string, edition: AcEdition, token: string | 
  * section. Title defaults to 14 (FAA aviation). Token in query because
  * `<embed>` cannot send Authorization headers; PDF.js can but the same URL
  * works for both.
+ *
+ * When `opts.date` (YYYY-MM-DD) is set the backend serves the historical
+ * point-in-time edition that was in force on that date instead of the latest.
  */
 export function cfrPdfUrl(
   ident: string,
   token: string | null,
   title: number = 14,
+  opts?: { date?: string },
 ): string {
   const t = token ? `&token=${encodeURIComponent(token)}` : '';
+  const d = opts?.date ? `&date=${encodeURIComponent(opts.date)}` : '';
   const key = ident.includes('.') ? 'section' : 'part';
-  return `${BASE_URL}/external/cfr/pdf?title=${title}&${key}=${encodeURIComponent(ident)}${t}`;
+  return `${BASE_URL}/external/cfr/pdf?title=${title}&${key}=${encodeURIComponent(ident)}${d}${t}`;
 }
 
 export interface FrSearchResult {
@@ -286,6 +329,15 @@ export interface UnifiedSearchTop {
   docType?: string;
   subtype?: string;
   postedDate?: string;
+  /** AC point-in-time extras, present when `as_of` was passed to the search.
+   *  `revision` is the AC revision in force on the as-of date; `revisionDate`
+   *  its effective date. `asOfResolved` is false when the backend fell back to
+   *  the latest revision because nothing matched the date. `asOf` echoes the
+   *  requested date. */
+  revision?: string;
+  revisionDate?: string;
+  asOfResolved?: boolean;
+  asOf?: string;
 }
 
 export interface UnifiedCfrHit {
@@ -303,6 +355,42 @@ export interface UnifiedCfrHit {
   pdfUrl?: string;
 }
 
+/** Backend-proxied DRS document PDF URL (streams via `/api/external/drs/file`).
+ *  Token in query so a new tab / `<embed>` can authenticate. */
+export function drsFileUrl(guid: string, token: string | null): string {
+  const t = token ? `&token=${encodeURIComponent(token)}` : '';
+  return `${BASE_URL}/external/drs/file?guid=${encodeURIComponent(guid)}${t}`;
+}
+
+/** One DRS (Dynamic Regulatory System) search hit, normalized by the backend. */
+export interface DrsDoc {
+  guid: string;
+  documentNumber: string;
+  title: string;
+  docType: string;
+  status: string;
+  publishedDate: string;
+  effectiveDate: string;
+  cfrPart: string;
+  mime: string;
+  fileUrl: string;
+}
+
+/** One AI-selected search result: the backend ran the unified hits (DRS +
+ *  Federal Register + Regulations.gov) through Groq, which picked the 3-5 most
+ *  relevant to the query. `kind` decides how the UI opens it; `aiReason` is the
+ *  model's one-line justification. DRS picks carry `guid`/`mime` (preview in
+ *  app); FR/regulations picks carry `url` (open the source). */
+export interface AiRankedItem {
+  kind: 'drs' | 'fr' | 'regulations';
+  title: string;
+  subtitle?: string;
+  aiReason: string;
+  guid?: string;
+  mime?: string;
+  url?: string;
+}
+
 export interface UnifiedSearchResponse {
   q: string;
   detected: UnifiedSearchDetected;
@@ -311,6 +399,12 @@ export interface UnifiedSearchResponse {
     cfr: UnifiedCfrHit | null;
     federalRegister: { count: number; results: FrSearchResult[]; description?: string };
     regulations: { data: RegSearchResult[] };
+    /** DRS search slice — present when the backend reached DRS (folded into the
+     *  single unified search bar). */
+    drs?: { total: number; documents: DrsDoc[] };
+    /** Groq AI top picks across all sources — empty/absent when AI is off or
+     *  returned nothing. Rendered as the top "AI picks" group. */
+    aiRanked?: AiRankedItem[];
   };
 }
 
@@ -318,9 +412,11 @@ export function searchUnified(
   q: string,
   signal?: AbortSignal,
   limit: number = 10,
+  opts?: { asOf?: string },
 ): Promise<UnifiedSearchResponse> {
+  const a = opts?.asOf ? `&as_of=${encodeURIComponent(opts.asOf)}` : '';
   return api<UnifiedSearchResponse>(
-    `/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+    `/search?q=${encodeURIComponent(q)}&limit=${limit}${a}`,
     { signal },
   );
 }

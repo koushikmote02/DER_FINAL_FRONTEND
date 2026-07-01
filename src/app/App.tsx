@@ -4,7 +4,6 @@ import { reviewTokens } from '@shared/index';
 
 import { AuthProvider, useAuth } from './auth/AuthProvider';
 import { LoginPage } from './auth/LoginPage';
-import { SignOutButton } from './auth/SignOutButton';
 import { AppRouter } from './router';
 import { RootErrorBoundary } from './error/RootErrorBoundary';
 import { BackendStatus } from './ui/BackendStatus';
@@ -49,7 +48,6 @@ function Gate(): JSX.Element {
         <AppRouter />
       </BrowserRouter>
       <BackendStatus />
-      <SignOutButton />
     </>
   );
 }

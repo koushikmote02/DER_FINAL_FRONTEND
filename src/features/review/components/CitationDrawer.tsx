@@ -7,6 +7,7 @@ import {
   acEditionPdfUrl,
   acPdfUrl,
   cfrPdfUrl,
+  drsFileUrl,
   fetchAcEditions,
   searchUnified,
   type AcEdition,
@@ -16,6 +17,7 @@ import {
 } from '../api';
 import type { AttachedRef, UserRegulation } from '../types';
 
+import { DatePicker } from './DatePicker';
 import { PdfCanvas } from './PdfCanvas';
 
 interface RequestedReg {
@@ -90,6 +92,21 @@ export function CitationDrawer({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [results, setResults] = useState<UnifiedSearchResponse | null>(null);
 
+  // "As of" certification-basis date (YYYY-MM-DD). When non-empty, every
+  // reg fetch (unified search, CFR PDF, AC PDF/editions) requests the
+  // point-in-time / historical edition in force on that date instead of the
+  // latest. Empty string = unset = latest (behavior unchanged).
+  const [asOf, setAsOf] = useState('');
+  // DRS document opened in the in-panel viewer overlay (renders PDF or HTML
+  // inline instead of downloading / opening a new tab).
+  const [drsPreview, setDrsPreview] = useState<{
+    guid: string;
+    url: string;
+    title: string;
+    mime: string;
+  } | null>(null);
+  const [drsIframeReady, setDrsIframeReady] = useState(false);
+
   const [attaching, setAttaching] = useState(false);
   const [detachingId, setDetachingId] = useState<string | null>(null);
 
@@ -113,6 +130,12 @@ export function CitationDrawer({
   // leak onto the next.
   const [editions, setEditions] = useState<AcEdition[] | null>(null);
   const [editionUrl, setEditionUrl] = useState<string | null>(null);
+  // Point-in-time metadata echoed by the editions endpoint when `asOf` is set:
+  // the resolved AC `revision` in force on the date, and `resolved=false` when
+  // the backend fell back to latest. null when not in as-of mode / unfetched.
+  const [acAsOfInfo, setAcAsOfInfo] = useState<
+    { revision?: string; date?: string; resolved?: boolean } | null
+  >(null);
 
   /** Backend labels cached ACs `faa-catalog` (the catalog the URL resolved
    *  against) rather than the documented `ac`. Treat both the same — match
@@ -184,7 +207,7 @@ export function CitationDrawer({
     setSearchError(null);
     setResults(null);
     try {
-      const data = await searchUnified(q, undefined, 10);
+      const data = await searchUnified(q, undefined, 10, asOf ? { asOf } : undefined);
       // Auto-attach when the backend resolved an attachable top hit. No
       // click needed — search → see PDF. Backend dedupes so re-searching
       // the same form doesn't create dupes.
@@ -289,19 +312,45 @@ export function CitationDrawer({
   useEffect(() => {
     setEditionUrl(null);
     setEditions(null);
+    setAcAsOfInfo(null);
     if (!active || !isAcSource(active.source)) return;
     const ac = active.code ?? active.name;
     const ctrl = new AbortController();
-    fetchAcEditions(ac, ctrl.signal)
-      .then((eds) => {
-        if (!ctrl.signal.aborted) setEditions(eds);
+    fetchAcEditions(ac, asOf ? { asOf } : undefined, ctrl.signal)
+      .then((res) => {
+        if (ctrl.signal.aborted) return;
+        setEditions(res.editions);
+        if (asOf) {
+          setAcAsOfInfo({
+            revision: res.revision,
+            date: res.date,
+            resolved: res.asOfResolved,
+          });
+        }
       })
       .catch(() => {
         /* network/abort — leave picker hidden, fall back to latest */
       });
     return (): void => ctrl.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active?.id]);
+  }, [active?.id, asOf]);
+
+  // When a cert-basis date is active, the date resolves which AC revision is
+  // shown — drop any manually-picked back-edition so it can't override the
+  // date-resolved file. (The picker itself is hidden while `asOf` is set.)
+  useEffect(() => {
+    if (asOf) setEditionUrl(null);
+  }, [asOf]);
+
+  // Close the DRS preview overlay on Escape.
+  useEffect(() => {
+    if (!drsPreview) return;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setDrsPreview(null);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [drsPreview]);
 
   const [uploading, setUploading] = useState(false);
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>): Promise<void> => {
@@ -460,6 +509,109 @@ export function CitationDrawer({
                   </div>
                 </div>
               )}
+
+              {(() => {
+                // Surface the resolved AC revision + fallback warning from
+                // whichever source has it: the live search top hit takes
+                // precedence, else the per-tab editions metadata.
+                const topRev = results?.top?.revision;
+                const topResolved = results?.top?.asOfResolved;
+                const revision = topRev ?? acAsOfInfo?.revision;
+                const resolved =
+                  topRev !== undefined ? topResolved : acAsOfInfo?.resolved;
+                const fellBack = resolved === false;
+                return (
+                  <div
+                    style={{
+                      padding: '6px 14px',
+                      borderBottom: `1px solid ${T.rule}`,
+                      background: asOf ? (T.dark ? 'oklch(0.24 0.05 95)' : 'oklch(0.97 0.05 95)') : T.surface,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 8,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontFamily: T.mono,
+                        fontSize: 8,
+                        letterSpacing: '.22em',
+                        color: T.faint,
+                        textTransform: 'uppercase',
+                        flexShrink: 0,
+                      }}
+                      title="Fetch the CFR/AC revision in force on this certification-basis date instead of the latest."
+                    >
+                      Cert-basis date
+                    </span>
+                    <DatePicker
+                      value={asOf}
+                      onChange={setAsOf}
+                      T={T}
+                      max="9999-12-31"
+                      ariaLabel="Cert-basis date"
+                      placeholder="YYYY-MM-DD"
+                    />
+                    {asOf && (
+                      <button
+                        type="button"
+                        onClick={() => setAsOf('')}
+                        aria-label="Clear cert-basis date"
+                        title="Clear — return to latest editions"
+                        style={{
+                          border: 0,
+                          background: 'transparent',
+                          color: T.muted,
+                          cursor: 'pointer',
+                          fontFamily: T.mono,
+                          fontSize: 11,
+                          lineHeight: 1,
+                          padding: '2px 5px',
+                          flexShrink: 0,
+                        }}
+                      >
+                        ✕
+                      </button>
+                    )}
+                    {asOf && (
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          padding: '2px 8px',
+                          borderRadius: 999,
+                          background: T.dark ? 'oklch(0.30 0.06 95)' : 'oklch(0.92 0.07 95)',
+                          color: T.ink,
+                          fontFamily: T.mono,
+                          fontSize: 9,
+                          letterSpacing: '.06em',
+                          whiteSpace: 'nowrap',
+                        }}
+                        title="Point-in-time mode — showing the edition in force on this date."
+                      >
+                        as of {asOf}
+                        {revision ? ` · AC ${revision}` : ''}
+                      </span>
+                    )}
+                    {asOf && fellBack && (
+                      <span
+                        style={{
+                          fontFamily: T.mono,
+                          fontSize: 9,
+                          letterSpacing: '.04em',
+                          color: 'oklch(0.62 0.16 60)',
+                          whiteSpace: 'nowrap',
+                        }}
+                        title="No historical revision matched this date — the latest edition is shown instead."
+                      >
+                        ⚠ no match — showing latest
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div
                 style={{
@@ -629,7 +781,8 @@ export function CitationDrawer({
                       !results.top &&
                       !results.results.cfr &&
                       results.results.federalRegister.results.length === 0 &&
-                      results.results.regulations.data.length === 0 && (
+                      results.results.regulations.data.length === 0 &&
+                      (results.results.drs?.documents.length ?? 0) === 0 && (
                         <div
                           style={{
                             padding: '14px 16px',
@@ -643,6 +796,375 @@ export function CitationDrawer({
                           No matches
                         </div>
                       )}
+                    {results &&
+                      results.results.aiRanked &&
+                      results.results.aiRanked.length > 0 && (
+                        <div>
+                          <div
+                            style={{
+                              padding: '10px 16px 8px',
+                              fontFamily: T.mono,
+                              fontSize: 11,
+                              fontWeight: 700,
+                              letterSpacing: '.18em',
+                              textTransform: 'uppercase',
+                              color: T.dark
+                                ? 'oklch(0.9 0.13 200)'
+                                : 'oklch(0.45 0.2 280)',
+                              background: T.dark
+                                ? 'oklch(0.24 0.07 280)'
+                                : 'oklch(0.95 0.05 285)',
+                              borderBottom: `1px solid ${T.rule}`,
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 6,
+                            }}
+                          >
+                            <span aria-hidden>✦</span> AI picks ·{' '}
+                            {results.results.aiRanked.length}
+                          </div>
+                          {results.results.aiRanked.map((it, i) => {
+                            const sourceLabel =
+                              it.kind === 'drs'
+                                ? 'DRS'
+                                : it.kind === 'fr'
+                                  ? 'Federal Register'
+                                  : 'Regulations.gov';
+                            const clickable =
+                              it.kind === 'drs' ? !!it.guid : !!it.url;
+                            return (
+                              <button
+                                key={`ai-${it.kind}-${it.guid ?? it.url ?? it.title}-${i}`}
+                                type="button"
+                                disabled={!clickable}
+                                onClick={() => {
+                                  if (it.kind === 'drs' && it.guid) {
+                                    setDrsIframeReady(false);
+                                    setDrsPreview({
+                                      guid: it.guid,
+                                      url: drsFileUrl(it.guid, getToken()),
+                                      title: it.title,
+                                      mime: it.mime || '',
+                                    });
+                                  } else if (it.url) {
+                                    window.open(
+                                      it.url,
+                                      '_blank',
+                                      'noopener,noreferrer',
+                                    );
+                                  }
+                                }}
+                                style={{
+                                  display: 'block',
+                                  width: '100%',
+                                  textAlign: 'left',
+                                  padding: '9px 16px',
+                                  border: 0,
+                                  borderTop: `1px solid ${T.rule}`,
+                                  background: 'transparent',
+                                  cursor: clickable ? 'pointer' : 'default',
+                                  opacity: clickable ? 1 : 0.55,
+                                  color: T.ink,
+                                }}
+                              >
+                                <div
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'baseline',
+                                    gap: 8,
+                                    marginBottom: 3,
+                                  }}
+                                >
+                                  <span
+                                    style={{
+                                      fontFamily: T.mono,
+                                      fontSize: 8,
+                                      fontWeight: 700,
+                                      letterSpacing: '.1em',
+                                      textTransform: 'uppercase',
+                                      color: T.accent,
+                                      border: `1px solid ${T.rule}`,
+                                      borderRadius: 3,
+                                      padding: '1px 5px',
+                                      flexShrink: 0,
+                                      whiteSpace: 'nowrap',
+                                    }}
+                                  >
+                                    {sourceLabel}
+                                  </span>
+                                  <span
+                                    style={{
+                                      flex: 1,
+                                      minWidth: 0,
+                                      fontFamily: T.serif,
+                                      fontSize: 13,
+                                      lineHeight: 1.3,
+                                      color: T.ink,
+                                    }}
+                                  >
+                                    {it.title}
+                                  </span>
+                                  {it.subtitle && (
+                                    <span
+                                      style={{
+                                        fontFamily: T.mono,
+                                        fontSize: 9,
+                                        color: T.faint,
+                                        whiteSpace: 'nowrap',
+                                        flexShrink: 0,
+                                      }}
+                                    >
+                                      {it.subtitle}
+                                    </span>
+                                  )}
+                                </div>
+                                {it.aiReason && (
+                                  <div
+                                    style={{
+                                      fontFamily: T.serif,
+                                      fontSize: 11,
+                                      lineHeight: 1.35,
+                                      color: T.muted,
+                                      fontStyle: 'italic',
+                                    }}
+                                  >
+                                    {it.aiReason}
+                                  </div>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    {results &&
+                      results.results.drs &&
+                      results.results.drs.documents.length > 0 && (
+                        <div>
+                          <div
+                            style={{
+                              padding: '10px 16px 8px',
+                              fontFamily: T.mono,
+                              fontSize: 11,
+                              fontWeight: 700,
+                              letterSpacing: '.18em',
+                              color: T.ink,
+                              textTransform: 'uppercase',
+                              background: T.dark
+                                ? 'oklch(0.22 0.04 255)'
+                                : 'oklch(0.94 0.04 255)',
+                              borderBottom: `1px solid ${T.rule}`,
+                            }}
+                          >
+                            DRS · {results.results.drs.documents.length}
+                            {results.results.drs.total
+                              ? ` of ${results.results.drs.total}`
+                              : ''}
+                          </div>
+                          {results.results.drs.documents.map((d) => (
+                            <button
+                              key={`drs-${d.guid}`}
+                              type="button"
+                              onClick={() => {
+                                setDrsIframeReady(false);
+                                setDrsPreview({
+                                  guid: d.guid,
+                                  url: drsFileUrl(d.guid, getToken()),
+                                  title: d.title || d.documentNumber || 'DRS document',
+                                  mime: d.mime || '',
+                                });
+                              }}
+                              style={{
+                                display: 'block',
+                                width: '100%',
+                                textAlign: 'left',
+                                padding: '8px 16px',
+                                border: 0,
+                                borderTop: `1px solid ${T.rule}`,
+                                background: 'transparent',
+                                cursor: 'pointer',
+                                color: T.ink,
+                              }}
+                            >
+                              <div
+                                style={{
+                                  fontFamily: T.serif,
+                                  fontSize: 13,
+                                  lineHeight: 1.35,
+                                  marginBottom: 3,
+                                }}
+                              >
+                                {d.title || d.documentNumber || 'Untitled'}
+                              </div>
+                              <div
+                                style={{
+                                  fontFamily: T.mono,
+                                  fontSize: 9,
+                                  letterSpacing: '.08em',
+                                  color: T.muted,
+                                  textTransform: 'uppercase',
+                                }}
+                              >
+                                {[
+                                  d.docType,
+                                  d.documentNumber,
+                                  d.status,
+                                  d.publishedDate ? d.publishedDate.slice(0, 10) : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    {drsPreview && (
+                      <div
+                        onClick={() => setDrsPreview(null)}
+                        style={{
+                          position: 'fixed',
+                          inset: 0,
+                          zIndex: 1000,
+                          background: 'rgba(0,0,0,0.55)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          padding: 24,
+                        }}
+                      >
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          style={{
+                            width: 'min(1100px, 92vw)',
+                            height: '90vh',
+                            background: T.surface,
+                            border: `1px solid ${T.rule}`,
+                            borderRadius: 10,
+                            overflow: 'hidden',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            boxShadow: '0 24px 64px rgba(0,0,0,0.4)',
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 10,
+                              padding: '8px 12px',
+                              borderBottom: `1px solid ${T.rule}`,
+                              background: T.bg,
+                            }}
+                          >
+                            <span
+                              style={{
+                                flex: 1,
+                                minWidth: 0,
+                                fontFamily: T.serif,
+                                fontSize: 13,
+                                color: T.ink,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {drsPreview.title}
+                            </span>
+                            <a
+                              href={drsPreview.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title="Open in a new tab"
+                              style={{
+                                fontFamily: T.mono,
+                                fontSize: 11,
+                                color: T.accent,
+                                textDecoration: 'none',
+                                flexShrink: 0,
+                              }}
+                            >
+                              ↗ new tab
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => setDrsPreview(null)}
+                              aria-label="Close preview"
+                              style={{
+                                border: 0,
+                                background: 'transparent',
+                                color: T.muted,
+                                cursor: 'pointer',
+                                fontSize: 16,
+                                lineHeight: 1,
+                                padding: '2px 6px',
+                                flexShrink: 0,
+                              }}
+                            >
+                              ✕
+                            </button>
+                          </div>
+                          <div style={{ flex: 1, position: 'relative', background: '#fff' }}>
+                            {!drsIframeReady &&
+                              !drsPreview.mime.toLowerCase().includes('pdf') && (
+                                <div
+                                  style={{
+                                    position: 'absolute',
+                                    inset: 0,
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    fontFamily: T.mono,
+                                    fontSize: 11,
+                                    letterSpacing: '.14em',
+                                    textTransform: 'uppercase',
+                                    color: T.faint,
+                                    pointerEvents: 'none',
+                                  }}
+                                >
+                                  Loading…
+                                </div>
+                              )}
+                            {drsPreview.mime.toLowerCase().includes('pdf') ? (
+                              // DRS PDFs render through the app's pdf.js canvas (the
+                              // proven path used everywhere else) rather than a native
+                              // <iframe>: Chrome's in-iframe PDF viewer renders these
+                              // blank intermittently, which is unacceptable mid-demo.
+                              <div
+                                style={{
+                                  position: 'absolute',
+                                  inset: 0,
+                                  overflowY: 'auto',
+                                  display: 'flex',
+                                  justifyContent: 'center',
+                                  alignItems: 'flex-start',
+                                }}
+                              >
+                                <PdfCanvas
+                                  url={drsFileUrl(drsPreview.guid, null)}
+                                  width={Math.min(
+                                    880,
+                                    Math.round(window.innerWidth * 0.92) - 48,
+                                  )}
+                                  T={T}
+                                  onReady={() => setDrsIframeReady(true)}
+                                />
+                              </div>
+                            ) : (
+                              <iframe
+                                title={drsPreview.title}
+                                src={drsPreview.url}
+                                onLoad={() => setDrsIframeReady(true)}
+                                style={{
+                                  width: '100%',
+                                  height: '100%',
+                                  border: 0,
+                                  display: 'block',
+                                }}
+                              />
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
                     {results && results.top && (() => {
                       const attachable = toAttachKind(results.top, results.detected) !== null;
                       return (
@@ -1070,7 +1592,7 @@ export function CitationDrawer({
                 )}
               </div>
 
-              {active && isAcSource(active.source) && editions && editions.length > 1 && (
+              {active && isAcSource(active.source) && !asOf && editions && editions.length > 1 && (
                 <div
                   style={{
                     display: 'flex',
@@ -1115,7 +1637,12 @@ export function CitationDrawer({
                     {editions.map((ed) => (
                       <option
                         key={ed.sourceUrl}
-                        value={acEditionPdfUrl(active.code ?? active.name, ed, getToken())}
+                        value={acEditionPdfUrl(
+                          active.code ?? active.name,
+                          ed,
+                          getToken(),
+                          asOf ? { asOf } : undefined,
+                        )}
                       >
                         {ed.label}
                         {ed.latest ? ' (current)' : ''}
@@ -1154,7 +1681,7 @@ export function CitationDrawer({
                     if (src === 'ac' || src === 'faa-catalog') {
                       // User picked a back-edition from the picker above.
                       if (editionUrl) return editionUrl;
-                      return acPdfUrl(reg.code ?? reg.name, getToken());
+                      return acPdfUrl(reg.code ?? reg.name, getToken(), asOf ? { asOf } : undefined);
                     }
                     if (src && src.startsWith('cfr')) {
                       // Match any backend label starting with `cfr` (e.g.
@@ -1174,7 +1701,7 @@ export function CitationDrawer({
                       const pm = tail.match(/(\d+)(?!\.)/); // bare part number
                       const ident = sm ? sm[1]! : pm ? pm[1]! : null;
                       if (ident) {
-                        return cfrPdfUrl(ident, getToken(), title);
+                        return cfrPdfUrl(ident, getToken(), title, asOf ? { date: asOf } : undefined);
                       }
                     }
                     if (src === 'faa-form') {

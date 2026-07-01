@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 
 import {
   reviewTokens,
@@ -7,6 +8,7 @@ import {
   type SelectionInfo,
   unionSelectionRect,
 } from '@shared/index';
+import { useAuth } from '@app/auth/AuthProvider';
 
 import {
   attachProjectRegulation,
@@ -122,6 +124,9 @@ export function Marginalia({
   projectError,
 }: Props): JSX.Element {
   const T = reviewTokens(theme);
+
+  const navigate = useNavigate();
+  const { signOut } = useAuth();
 
   const log = useReviewLog();
   const { citations, notes, counts } = log;
@@ -1729,9 +1734,27 @@ export function Marginalia({
               }}
             />
           </button>
-          <span style={{ fontFamily: T.serif, fontSize: 14, fontWeight: 500, letterSpacing: '-0.005em' }}>
+          <button
+            type="button"
+            onClick={() => navigate('/')}
+            aria-label="Go to home"
+            title="Home"
+            style={{
+              border: 0,
+              background: 'transparent',
+              padding: 0,
+              margin: 0,
+              cursor: 'pointer',
+              fontFamily: T.serif,
+              fontSize: 14,
+              fontWeight: 500,
+              letterSpacing: '-0.005em',
+              color: 'inherit',
+              lineHeight: 1,
+            }}
+          >
             DER
-          </span>
+          </button>
           <span style={{ color: T.faint, fontFamily: T.mono, fontSize: 10 }}>/</span>
           <span
             style={{
@@ -1845,11 +1868,17 @@ export function Marginalia({
         >
           Export <span>↗</span>
         </button>
-        <div
+        <button
+          type="button"
+          onClick={() => void signOut()}
+          aria-label="Sign out"
+          title="Sign out"
           style={{
             width: 32,
             height: 32,
             borderRadius: '50%',
+            border: 0,
+            padding: 0,
             pointerEvents: 'auto',
             background: 'linear-gradient(135deg, oklch(0.7 0.12 25), oklch(0.55 0.16 320))',
             color: 'white',
@@ -1859,10 +1888,11 @@ export function Marginalia({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
+            cursor: 'pointer',
           }}
         >
           M
-        </div>
+        </button>
       </div>
 
       <div
