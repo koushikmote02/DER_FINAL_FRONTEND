@@ -391,10 +391,45 @@ export interface AiRankedItem {
   url?: string;
 }
 
+/** How the query-understanding layer read the query. */
+export type SearchedAs = 'exact' | 'phrase' | 'part_number';
+
+/** One validated citation from the robust pipeline (backend `search` module).
+ *  Unlike {@link AiRankedItem} (an unverified re-rank of keyword hits), every
+ *  routed result was resolved against its live source — invented ids are
+ *  dropped. `url` is the in-app openable route; `matchedVia` says how it was
+ *  found (`exact` id, `llm_router` NL→citation, `source_search` keyword
+ *  fallback, or `mirror` part-number lookup). */
+export interface RoutedResult {
+  docId: string;
+  docType: string;
+  label: string;
+  url?: string;
+  sourceUrl?: string;
+  matchedVia: 'exact' | 'llm_router' | 'source_search' | 'mirror';
+  confidence?: number;
+}
+
+/** A graceful-degradation note carried on a still-200 response. */
+export interface SearchDegradation {
+  reason: string;
+  message: string;
+}
+
+/** One typeahead suggestion from `/search/suggest`. */
+export interface Suggestion {
+  docId: string;
+  docType: string;
+  label: string;
+  score: number;
+}
+
 export interface UnifiedSearchResponse {
   q: string;
   detected: UnifiedSearchDetected;
   top: UnifiedSearchTop | null;
+  /** Broad intent classification (present on every response). */
+  routing?: { searchedAs: SearchedAs };
   results: {
     cfr: UnifiedCfrHit | null;
     federalRegister: { count: number; results: FrSearchResult[]; description?: string };
@@ -405,18 +440,65 @@ export interface UnifiedSearchResponse {
     /** Groq AI top picks across all sources — empty/absent when AI is off or
      *  returned nothing. Rendered as the top "AI picks" group. */
     aiRanked?: AiRankedItem[];
+    /** Validated NL→citation matches (present for phrase queries). Higher-signal
+     *  than `aiRanked` — each was resolved live before display. */
+    routed?: RoutedResult[];
   };
+  /** LLM candidates that failed the hallucination guard (surfaced for phrase
+   *  queries; usually empty). */
+  droppedCandidates?: string[];
+  /** Non-fatal degradations (e.g. AI routing unavailable → keyword fallback). */
+  degradations?: SearchDegradation[];
+}
+
+/** Robust-pipeline response (`GET /api/search/route`). */
+export interface SearchNlResponse {
+  query: string;
+  searchedAs: SearchedAs;
+  results: RoutedResult[];
+  droppedCandidates?: string[];
+  degradations?: SearchDegradation[];
 }
 
 export function searchUnified(
   q: string,
   signal?: AbortSignal,
   limit: number = 10,
-  opts?: { asOf?: string },
+  opts?: { asOf?: string; mode?: SearchedAs },
 ): Promise<UnifiedSearchResponse> {
   const a = opts?.asOf ? `&as_of=${encodeURIComponent(opts.asOf)}` : '';
+  const m = opts?.mode ? `&mode=${encodeURIComponent(opts.mode)}` : '';
   return api<UnifiedSearchResponse>(
-    `/search?q=${encodeURIComponent(q)}&limit=${limit}${a}`,
+    `/search?q=${encodeURIComponent(q)}&limit=${limit}${a}${m}`,
     { signal },
   );
+}
+
+// ── Robust query-understanding endpoints (ported from DER_Search) ───────────────
+
+/**
+ * Robust search pipeline: classify → (exact resolve | part lookup | Groq
+ * citation-routing → hallucination guard → keyword fallback). Returns only
+ * live-validated results. `mode` forces `exact`/`phrase` routing.
+ */
+export function searchRoute(
+  q: string,
+  opts?: { mode?: SearchedAs },
+  signal?: AbortSignal,
+): Promise<SearchNlResponse> {
+  const m = opts?.mode ? `&mode=${encodeURIComponent(opts.mode)}` : '';
+  return api<SearchNlResponse>(`/search/route?q=${encodeURIComponent(q)}${m}`, { signal });
+}
+
+/**
+ * Typeahead suggestions for the search bar. Combines the identifier patterns, a
+ * curated common-id list, and the DB regulations catalog. Always resolves (empty
+ * list when nothing matches) — never throws for emptiness.
+ */
+export async function fetchSuggestions(q: string, signal?: AbortSignal): Promise<Suggestion[]> {
+  const r = await api<{ query: string; suggestions: Suggestion[] }>(
+    `/search/suggest?q=${encodeURIComponent(q)}`,
+    { signal },
+  );
+  return r.suggestions;
 }

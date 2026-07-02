@@ -9,10 +9,13 @@ import {
   cfrPdfUrl,
   drsFileUrl,
   fetchAcEditions,
+  fetchSuggestions,
   searchUnified,
   type AcEdition,
   type AttachRegulationInput,
   type AttachRegulationKind,
+  type RoutedResult,
+  type Suggestion,
   type UnifiedSearchResponse,
 } from '../api';
 import type { AttachedRef, UserRegulation } from '../types';
@@ -91,6 +94,13 @@ export function CitationDrawer({
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [results, setResults] = useState<UnifiedSearchResponse | null>(null);
+
+  // Typeahead suggestions (`/api/search/suggest`). Fetched debounced as the user
+  // types; the dropdown shows while the input is focused and no results panel is
+  // open. Clicking a suggestion fills the input and runs the search.
+  const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
+  const [showSuggest, setShowSuggest] = useState(false);
+  const suggestAbort = useRef<AbortController | null>(null);
 
   // "As of" certification-basis date (YYYY-MM-DD). When non-empty, every
   // reg fetch (unified search, CFR PDF, AC PDF/editions) requests the
@@ -206,6 +216,8 @@ export function CitationDrawer({
     setSearching(true);
     setSearchError(null);
     setResults(null);
+    setShowSuggest(false);
+    setSuggestions([]);
     try {
       const data = await searchUnified(q, undefined, 10, asOf ? { asOf } : undefined);
       // Auto-attach when the backend resolved an attachable top hit. No
@@ -225,6 +237,27 @@ export function CitationDrawer({
       setSearching(false);
     }
   };
+
+  // Debounced typeahead: fetch suggestions as the query changes (≥2 chars).
+  // Aborts the prior in-flight request; failures (abort/network) are silent.
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2 || results) {
+      setSuggestions([]);
+      return;
+    }
+    const t = setTimeout(() => {
+      suggestAbort.current?.abort();
+      const ctrl = new AbortController();
+      suggestAbort.current = ctrl;
+      fetchSuggestions(q, ctrl.signal)
+        .then(setSuggestions)
+        .catch(() => {
+          /* abort / network — leave prior suggestions */
+        });
+    }, 180);
+    return (): void => clearTimeout(t);
+  }, [query, results]);
 
   useEffect(() => {
     if (!requestedReg) return;
@@ -638,15 +671,20 @@ export function CitationDrawer({
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
+                  onFocus={() => setShowSuggest(true)}
+                  onBlur={() => window.setTimeout(() => setShowSuggest(false), 120)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
+                      setShowSuggest(false);
                       void runSearch(query);
                     }
                     if (e.key === 'Escape') {
                       setQuery('');
                       setResults(null);
                       setSearchError(null);
+                      setSuggestions([]);
+                      setShowSuggest(false);
                     }
                   }}
                   placeholder="Search regs · AC 27-1B · Federal Register · keywords"
@@ -747,6 +785,84 @@ export function CitationDrawer({
                     ✕
                   </button>
                 )}
+                {showSuggest && !results && !searchError && suggestions.length > 0 && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: '100%',
+                      left: 0,
+                      right: 0,
+                      background: T.surface,
+                      border: `1px solid ${T.rule}`,
+                      borderTop: 0,
+                      maxHeight: 300,
+                      overflowY: 'auto',
+                      zIndex: 25,
+                      boxShadow: T.dark
+                        ? '0 12px 28px rgba(0,0,0,.5)'
+                        : '0 12px 28px rgba(20,30,60,.12)',
+                    }}
+                  >
+                    {suggestions.map((s, i) => (
+                      <button
+                        key={`sug-${s.docId}-${i}`}
+                        type="button"
+                        // onMouseDown (not onClick) so it fires before the
+                        // input's onBlur hides the dropdown.
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setQuery(s.docId);
+                          setShowSuggest(false);
+                          void runSearch(s.docId);
+                        }}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'baseline',
+                          gap: 8,
+                          width: '100%',
+                          textAlign: 'left',
+                          padding: '7px 16px',
+                          border: 0,
+                          borderTop: i === 0 ? 0 : `1px solid ${T.rule}`,
+                          background: 'transparent',
+                          cursor: 'pointer',
+                          color: T.ink,
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontFamily: T.mono,
+                            fontSize: 8,
+                            fontWeight: 700,
+                            letterSpacing: '.1em',
+                            textTransform: 'uppercase',
+                            color: T.muted,
+                            border: `1px solid ${T.rule}`,
+                            borderRadius: 3,
+                            padding: '1px 5px',
+                            flexShrink: 0,
+                          }}
+                        >
+                          {s.docType}
+                        </span>
+                        <span
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            fontFamily: T.sans,
+                            fontSize: 12,
+                            color: T.ink,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {s.label}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {(results || searchError) && (
                   <div
                     style={{
@@ -777,9 +893,30 @@ export function CitationDrawer({
                         {searchError}
                       </div>
                     )}
+                    {results && (results.degradations?.length ?? 0) > 0 && (
+                      <div
+                        style={{
+                          padding: '8px 16px',
+                          borderBottom: `1px solid ${T.rule}`,
+                          background: T.dark ? 'oklch(0.26 0.06 70)' : 'oklch(0.96 0.05 85)',
+                          color: T.dark ? 'oklch(0.85 0.12 75)' : 'oklch(0.45 0.13 60)',
+                          fontFamily: T.mono,
+                          fontSize: 10,
+                          lineHeight: 1.4,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 2,
+                        }}
+                      >
+                        {(results.degradations ?? []).map((d, i) => (
+                          <span key={`deg-${d.reason}-${i}`}>⚠ {d.message}</span>
+                        ))}
+                      </div>
+                    )}
                     {results &&
                       !results.top &&
                       !results.results.cfr &&
+                      (results.results.routed?.length ?? 0) === 0 &&
                       results.results.federalRegister.results.length === 0 &&
                       results.results.regulations.data.length === 0 &&
                       (results.results.drs?.documents.length ?? 0) === 0 && (
@@ -794,6 +931,129 @@ export function CitationDrawer({
                           }}
                         >
                           No matches
+                        </div>
+                      )}
+                    {results &&
+                      results.results.routed &&
+                      results.results.routed.length > 0 && (
+                        <div>
+                          <div
+                            style={{
+                              padding: '10px 16px 8px',
+                              fontFamily: T.mono,
+                              fontSize: 11,
+                              fontWeight: 700,
+                              letterSpacing: '.18em',
+                              textTransform: 'uppercase',
+                              color: T.dark ? 'oklch(0.88 0.14 165)' : 'oklch(0.42 0.13 165)',
+                              background: T.dark ? 'oklch(0.24 0.06 165)' : 'oklch(0.95 0.05 165)',
+                              borderBottom: `1px solid ${T.rule}`,
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 6,
+                            }}
+                            title="Citations resolved live against their source — verified, not just keyword-matched."
+                          >
+                            <span aria-hidden>✓</span> Matched citations ·{' '}
+                            {results.results.routed.length}
+                          </div>
+                          {results.results.routed.map((r: RoutedResult, i) => {
+                            const viaLabel =
+                              r.matchedVia === 'llm_router'
+                                ? 'AI-matched'
+                                : r.matchedVia === 'exact'
+                                  ? 'Exact'
+                                  : r.matchedVia === 'mirror'
+                                    ? 'Part lookup'
+                                    : 'Keyword';
+                            const target = r.url ?? r.sourceUrl ?? null;
+                            return (
+                              <button
+                                key={`routed-${r.docId}-${i}`}
+                                type="button"
+                                disabled={!target}
+                                onClick={() => {
+                                  if (target)
+                                    window.open(target, '_blank', 'noopener,noreferrer');
+                                }}
+                                style={{
+                                  display: 'block',
+                                  width: '100%',
+                                  textAlign: 'left',
+                                  padding: '9px 16px',
+                                  border: 0,
+                                  borderTop: `1px solid ${T.rule}`,
+                                  background: 'transparent',
+                                  cursor: target ? 'pointer' : 'default',
+                                  opacity: target ? 1 : 0.55,
+                                  color: T.ink,
+                                }}
+                              >
+                                <div
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'baseline',
+                                    gap: 8,
+                                    marginBottom: 2,
+                                  }}
+                                >
+                                  <span
+                                    style={{
+                                      fontFamily: T.mono,
+                                      fontSize: 8,
+                                      fontWeight: 700,
+                                      letterSpacing: '.1em',
+                                      textTransform: 'uppercase',
+                                      color: T.dark ? 'oklch(0.85 0.14 165)' : 'oklch(0.42 0.13 165)',
+                                      border: `1px solid ${T.rule}`,
+                                      borderRadius: 3,
+                                      padding: '1px 5px',
+                                      flexShrink: 0,
+                                      whiteSpace: 'nowrap',
+                                    }}
+                                  >
+                                    {viaLabel}
+                                  </span>
+                                  <span
+                                    style={{
+                                      flex: 1,
+                                      minWidth: 0,
+                                      fontFamily: T.mono,
+                                      fontSize: 12,
+                                      fontWeight: 600,
+                                      color: T.ink,
+                                    }}
+                                  >
+                                    {r.docId}
+                                  </span>
+                                  {typeof r.confidence === 'number' && (
+                                    <span
+                                      style={{
+                                        fontFamily: T.mono,
+                                        fontSize: 9,
+                                        color: T.faint,
+                                        whiteSpace: 'nowrap',
+                                        flexShrink: 0,
+                                      }}
+                                      title="Model confidence"
+                                    >
+                                      {Math.round(r.confidence * 100)}%
+                                    </span>
+                                  )}
+                                </div>
+                                <div
+                                  style={{
+                                    fontFamily: T.serif,
+                                    fontSize: 12,
+                                    lineHeight: 1.3,
+                                    color: T.muted,
+                                  }}
+                                >
+                                  {r.label}
+                                </div>
+                              </button>
+                            );
+                          })}
                         </div>
                       )}
                     {results &&
